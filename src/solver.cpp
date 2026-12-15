@@ -163,13 +163,10 @@ Solver::Solve_state Solver::prepare(
     const int nlay = static_cast<int>(atm.play.extent(0));
     const int ncol = static_cast<int>(atm.play.extent(1));
     const int nlev = nlay + 1;
-    const int ngas = static_cast<int>(k.gas_names.size());
 
     Solve_state s;
 
-    s.col_gas = Array_3d<TF>("col_gas", ngas + 1, nlay, ncol);
-    Gas_optics::compute_col_gas(
-            gas_concs, k.gas_names, atm.plev, atm.col_dry, s.col_gas);
+    s.col_gas = Gas_optics::compute_col_gas(gas_concs, k.gas_names, atm.plev, atm.col_dry);
 
     s.interp = Gas_optics::interpolate(k, atm.play, atm.tlay, s.col_gas);
 

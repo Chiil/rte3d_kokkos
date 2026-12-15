@@ -79,17 +79,11 @@ void Gas_concs::init_python_bindings(py::module_& m)
             Runtime::get();
 
             auto plev_d = Numpy::to_device_2d<TF>(plev, "plev");
-            const int nlay = static_cast<int>(plev_d.extent(0)) - 1;
-            const int ncol = static_cast<int>(plev_d.extent(1));
 
-            Array_3d<TF> col_gas(Kokkos::view_alloc("col_gas", Kokkos::WithoutInitializing),
-                                 static_cast<int>(gas_names.size()) + 1, nlay, ncol);
-
-            Gas_optics::compute_col_gas(
+            const Array_3d<TF> col_gas = Gas_optics::compute_col_gas(
                     gas_concs, gas_names, plev_d,
                     col_dry.has_value() ? Numpy::to_device_2d<TF>(*col_dry, "col_dry")
-                                        : Array_2d<TF>(),
-                    col_gas);
+                                        : Array_2d<TF>()).to_full();
             Kokkos::fence();
 
             return Numpy::from_device(col_gas);

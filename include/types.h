@@ -46,6 +46,35 @@ KOKKOS_INLINE_FUNCTION TF fast_div(const TF a, const TF b)
 }
 
 
+// Hide a value from the optimizer on the host: an empty asm that claims to change p,
+// so the compiler can no longer see that it is a product and cannot fuse it into a
+// later add. The constraint names a floating-point register.
+inline void opaque_host(TF& p)
+{
+    #if defined(__x86_64__)
+    __asm__("" : "+x"(p));
+    #elif defined(__aarch64__)
+    __asm__("" : "+w"(p));
+    #endif
+}
+
+
+// a*b rounded on its own, never fused into an FMA with whatever it is added to, which
+// nvcc and GCC with -march=native both do by default. For a value that was once stored
+// and is now formed where it is read, so that it rounds exactly as before.
+KOKKOS_INLINE_FUNCTION TF mul_rn(const TF a, const TF b)
+{
+    #if defined(USECUDA) || defined(USEHIP)
+        #if defined(USE_SINGLE_PRECISION)
+        KOKKOS_IF_ON_DEVICE((return __fmul_rn(a, b);))
+        #else
+        KOKKOS_IF_ON_DEVICE((return __dmul_rn(a, b);))
+        #endif
+    #endif
+    KOKKOS_IF_ON_HOST((TF p = a*b; opaque_host(p); return p;))
+}
+
+
 // Default execution space: Cuda/HIP for GPU builds, OpenMP or Serial for CPU.
 #if defined(USECUDA)
 using Default_exec = Kokkos::Cuda;

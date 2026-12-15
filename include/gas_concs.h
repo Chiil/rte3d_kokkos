@@ -33,6 +33,17 @@ class Gas_concs
         // Throws if the gas is absent.
         void get_vmr(const std::string& name, const Array_map_2d<TF>& out) const;
 
+        // Whether the gas was given as a full field, which is to say whether its mixing
+        // ratio can vary in the horizontal. Throws if the gas is absent.
+        bool is_field(const std::string& name) const;
+
+        // The field of a gas given as one. Throws if the gas is absent or not a field.
+        Array_2d<const TF> get_field(const std::string& name) const;
+
+        // Fill out(nlay) with a gas that is not a field, broadcasting a scalar.
+        // Throws if the gas is absent or a field.
+        void get_vmr_profile(const std::string& name, const Array_map_1d<TF>& out) const;
+
         static std::string normalise(const std::string& name);
 
         static void init_python_bindings(py::module_& m);

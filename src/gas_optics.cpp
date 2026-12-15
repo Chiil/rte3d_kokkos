@@ -62,7 +62,7 @@ void Gas_optics::interpolation(
         const Array_3d<const TF>& vmr_ref,
         const Array_2d<const TF>& play,
         const Array_2d<const TF>& tlay,
-        const Array_3d<const TF>& col_gas,
+        const Col_gas& col_gas,
         const Interp_state& state)
 {
     const int nlay = static_cast<int>(play.extent(0));
@@ -280,7 +280,7 @@ namespace
             const Interp_state& state,
             const Array_2d<const TF>& play,
             const Array_2d<const TF>& tlay,
-            const Array_3d<const TF>& col_gas,
+            const Col_gas& col_gas,
             const int igpt,
             const Array_map_2d<TF>& tau,
             const Array_map_2d<TF>& ssa,
@@ -464,7 +464,7 @@ void Gas_optics::compute_tau_absorption(
         const Interp_state& state,
         const Array_2d<const TF>& play,
         const Array_2d<const TF>& tlay,
-        const Array_3d<const TF>& col_gas,
+        const Col_gas& col_gas,
         const int igpt,
         const Array_map_2d<TF>& tau)
 {
@@ -479,7 +479,7 @@ void Gas_optics::compute_tau_lw(
         const Interp_state& state,
         const Array_2d<const TF>& play,
         const Array_2d<const TF>& tlay,
-        const Array_3d<const TF>& col_gas,
+        const Col_gas& col_gas,
         const int igpt,
         const Array_map_2d<TF>& tau,
         const Array_map_2d<TF>& pfrac)
@@ -495,7 +495,7 @@ void Gas_optics::compute_tau_sw(
         const Interp_state& state,
         const Array_2d<const TF>& play,
         const Array_2d<const TF>& tlay,
-        const Array_3d<const TF>& col_gas,
+        const Col_gas& col_gas,
         const int igpt,
         const Array_map_2d<TF>& tau,
         const Array_map_2d<TF>& ssa,
@@ -516,7 +516,7 @@ namespace
             const Kdist_gas& k,
             const Interp_state& state,
             const Array_2d<const TF>& col_dry,
-            const Array_3d<const TF>& col_gas,
+            const Col_gas& col_gas,
             const int igpt,
             const Array_map_2d<TF>& out)
     {
@@ -582,7 +582,7 @@ void Gas_optics::compute_tau_rayleigh(
         const Kdist_gas& k,
         const Interp_state& state,
         const Array_2d<const TF>& col_dry,
-        const Array_3d<const TF>& col_gas,
+        const Col_gas& col_gas,
         const int igpt,
         const Array_map_2d<TF>& tau_rayleigh)
 {
@@ -593,7 +593,7 @@ void Gas_optics::compute_tau_rayleigh(
 void Gas_optics::compute_pfrac(
         const Kdist_gas& k,
         const Interp_state& state,
-        const Array_3d<const TF>& col_gas,
+        const Col_gas& col_gas,
         const int igpt,
         const Array_map_2d<TF>& pfrac)
 {
@@ -721,56 +721,135 @@ void Gas_optics::compute_col_dry(
 }
 
 
-void Gas_optics::compute_col_gas(
-        const Gas_concs& gas_concs,
-        const std::vector<std::string>& gas_names,
-        const Array_2d<const TF>& plev,
-        const Array_2d<const TF>& col_dry,
-        const Array_3d<TF>& col_gas)
+Col_gas Col_gas::from_full(const Array_3d<const TF>& col_gas)
 {
-    const int ngas = static_cast<int>(gas_names.size());
+    const int ngas1 = static_cast<int>(col_gas.extent(0));
     const int nlay = static_cast<int>(col_gas.extent(1));
     const int ncol = static_cast<int>(col_gas.extent(2));
 
-    if (static_cast<int>(col_gas.extent(0)) != ngas + 1)
-        throw std::invalid_argument("col_gas must have ngas+1 entries in its gas dimension.");
+    Array_2d<TF> dry(Kokkos::view_alloc("col_dry", Kokkos::WithoutInitializing), nlay, ncol);
+    Kokkos::deep_copy(dry, slice_2d(col_gas, 0));
 
-    // Everything is built in col_gas itself: the mixing ratios go into their own
-    // slices, the dry air column into slice 0, and the slices are then scaled by it in
-    // place. A full-size (ngas+1, nlay, ncol) mixing ratio array would double the
-    // memory this costs, and at the peak of a solve that is the largest array there is.
+    // Every gas is a field: its own slice of the full array. Slot and field 0 are never
+    // looked up.
+    Array_1d_h<int> slot_h("col_gas_slot_h", ngas1);
+    Array_1d_h<Field> field_h("col_gas_field_h", ngas1);
+    for (int igas=0; igas<ngas1; ++igas)
+    {
+        slot_h(igas) = igas;
+        field_h(igas).data = col_gas.data() + std::size_t(igas)*nlay*ncol;
+    }
+
+    Array_1d<int> slot(Kokkos::view_alloc("col_gas_slot", Kokkos::WithoutInitializing), ngas1);
+    Array_1d<Field> field(Kokkos::view_alloc("col_gas_field", Kokkos::WithoutInitializing), ngas1);
+    Kokkos::deep_copy(slot, slot_h);
+    Kokkos::deep_copy(field, field_h);
+
+    Col_gas c;
+    c.dry = dry;
+    c.field = field;
+    c.vmr = Array_2d<TF>("col_gas_vmr", ngas1, nlay);
+    c.slot = slot;
+    c.fields_are_vmr = false;
+    c.owned = col_gas;
+
+    return c;
+}
+
+
+Array_3d<TF> Col_gas::to_full() const
+{
+    Array_3d<TF> out(Kokkos::view_alloc("col_gas", Kokkos::WithoutInitializing),
+                     ngas_plus_1(), nlay(), ncol());
+
+    const Col_gas c = *this;
+    parallel_for_3d("col_gas_to_full", {0, 0, 0}, {ngas_plus_1(), nlay(), ncol()},
+        KOKKOS_LAMBDA(const int igas, const int ilay, const int icol)
+        {
+            out(igas, ilay, icol) = c(igas, ilay, icol);
+        });
+
+    return out;
+}
+
+
+Col_gas Gas_optics::compute_col_gas(
+        const Gas_concs& gas_concs,
+        const std::vector<std::string>& gas_names,
+        const Array_2d<const TF>& plev,
+        const Array_2d<const TF>& col_dry)
+{
+    const int ngas = static_cast<int>(gas_names.size());
+    const int nlay = static_cast<int>(plev.extent(0)) - 1;
+    const int ncol = static_cast<int>(plev.extent(1));
+
+    // The gases given as fields are read from Gas_concs, the others from a row per gas
+    // of the (ngas+1, nlay) table. Row 0 and the rows of the fields stay zero and are
+    // never read.
+    Array_1d_h<int> slot_h("col_gas_slot_h", ngas + 1);
+    std::vector<Array_2d<const TF>> fields;
+    Array_2d<TF> vmr("col_gas_vmr", ngas + 1, nlay);
+
+    slot_h(0) = -1;
     for (int igas=0; igas<ngas; ++igas)
-        gas_concs.get_vmr(gas_names[igas], slice_2d(col_gas, igas + 1));
+    {
+        if (gas_concs.is_field(gas_names[igas]))
+        {
+            const Array_2d<const TF> f = gas_concs.get_field(gas_names[igas]);
+            if (static_cast<int>(f.extent(0)) != nlay || static_cast<int>(f.extent(1)) != ncol)
+                throw std::invalid_argument("Field for gas '" + gas_names[igas] + "' has the wrong shape.");
 
-    const Array_map_2d<TF> col_dry_out = slice_2d(col_gas, 0);
+            slot_h(igas + 1) = static_cast<int>(fields.size());
+            fields.push_back(f);
+        }
+        else
+        {
+            slot_h(igas + 1) = -1;
+            gas_concs.get_vmr_profile(gas_names[igas], slice_1d(vmr, igas + 1));
+        }
+    }
+
+    const int nfield = static_cast<int>(fields.size());
+
+    Array_1d_h<Col_gas::Field> field_h("col_gas_field_h", nfield);
+    for (int i=0; i<nfield; ++i)
+        field_h(i).data = fields[i].data();
+
+    Array_1d<int> slot(Kokkos::view_alloc("col_gas_slot", Kokkos::WithoutInitializing), ngas + 1);
+    Array_1d<Col_gas::Field> field(
+            Kokkos::view_alloc("col_gas_field", Kokkos::WithoutInitializing), nfield);
+    Kokkos::deep_copy(slot, slot_h);
+    Kokkos::deep_copy(field, field_h);
+
+    Array_2d<const TF> dry;
 
     if (col_dry.size() > 0)
-        Kokkos::deep_copy(col_dry_out, col_dry);
+        dry = col_dry;
     else
     {
-        // Derived from the water vapour, which is normally one of the gases already
-        // gathered above.
-        const auto it_h2o = std::find(gas_names.begin(), gas_names.end(), "h2o");
+        Array_2d<TF> dry_out(Kokkos::view_alloc("col_dry", Kokkos::WithoutInitializing), nlay, ncol);
 
-        if (it_h2o != gas_names.end())
-        {
-            const int igas_h2o = static_cast<int>(it_h2o - gas_names.begin());
-            compute_col_dry(slice_2d(col_gas, igas_h2o + 1), plev, col_dry_out);
-        }
+        // Derived from the water vapour, normally one of the fields.
+        if (gas_concs.is_field("h2o"))
+            compute_col_dry(gas_concs.get_field("h2o"), plev, dry_out);
         else
         {
             Array_2d<TF> vmr_h2o(Kokkos::view_alloc("vmr_h2o", Kokkos::WithoutInitializing), nlay, ncol);
             gas_concs.get_vmr("h2o", vmr_h2o);
 
-            compute_col_dry(vmr_h2o, plev, col_dry_out);
+            compute_col_dry(vmr_h2o, plev, dry_out);
         }
+
+        dry = dry_out;
     }
 
-    parallel_for_3d("compute_col_gas", {1, 0, 0}, {ngas + 1, nlay, ncol},
-        KOKKOS_LAMBDA(const int igas, const int ilay, const int icol)
-        {
-            col_gas(igas, ilay, icol) *= col_gas(0, ilay, icol);
-        });
+    Col_gas c;
+    c.dry = dry;
+    c.field = field;
+    c.vmr = vmr;
+    c.slot = slot;
+
+    return c;
 }
 
 
@@ -778,7 +857,7 @@ Interp_state Gas_optics::interpolate(
         const Kdist_gas& k,
         const Array_2d<const TF>& play,
         const Array_2d<const TF>& tlay,
-        const Array_3d<const TF>& col_gas)
+        const Col_gas& col_gas)
 {
     const int nflav = static_cast<int>(k.flavor.extent(0));
     const int nlay = static_cast<int>(play.extent(0));
@@ -811,8 +890,7 @@ void Gas_optics::gas_optics_lw(
     const int nlay = static_cast<int>(play.extent(0));
     const int ncol = static_cast<int>(play.extent(1));
 
-    Array_3d<TF> col_gas("col_gas", static_cast<int>(k.gas_names.size()) + 1, nlay, ncol);
-    compute_col_gas(gas_concs, k.gas_names, plev, col_dry, col_gas);
+    const Col_gas col_gas = compute_col_gas(gas_concs, k.gas_names, plev, col_dry);
 
     const Interp_state state = interpolate(k, play, tlay, col_gas);
 
@@ -843,11 +921,7 @@ void Gas_optics::gas_optics_sw(
         const Array_3d<TF>& tau,
         const Array_3d<TF>& ssa)
 {
-    const int nlay = static_cast<int>(play.extent(0));
-    const int ncol = static_cast<int>(play.extent(1));
-
-    Array_3d<TF> col_gas("col_gas", static_cast<int>(k.gas_names.size()) + 1, nlay, ncol);
-    compute_col_gas(gas_concs, k.gas_names, plev, col_dry, col_gas);
+    const Col_gas col_gas = compute_col_gas(gas_concs, k.gas_names, plev, col_dry);
 
     const Interp_state state = interpolate(k, play, tlay, col_gas);
 

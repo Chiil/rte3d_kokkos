@@ -100,3 +100,50 @@ void Gas_concs::get_vmr(const std::string& name, const Array_map_2d<TF>& out) co
 
     Kokkos::deep_copy(out, e.field);
 }
+
+
+bool Gas_concs::is_field(const std::string& name) const
+{
+    const auto it = gases.find(normalise(name));
+    if (it == gases.end())
+        throw std::invalid_argument("Gas '" + name + "' is not in the concentrations.");
+
+    return it->second.kind == Kind::Field;
+}
+
+
+void Gas_concs::get_vmr_profile(const std::string& name, const Array_map_1d<TF>& out) const
+{
+    const auto it = gases.find(normalise(name));
+    if (it == gases.end())
+        throw std::invalid_argument("Gas '" + name + "' is not in the concentrations.");
+
+    const Entry& e = it->second;
+
+    if (e.kind == Kind::Scalar)
+    {
+        Kokkos::deep_copy(out, e.value);
+        return;
+    }
+
+    if (e.kind == Kind::Field)
+        throw std::invalid_argument("Gas '" + name + "' is a field, not a profile.");
+
+    if (e.profile.extent(0) != out.extent(0))
+        throw std::invalid_argument("Profile for gas '" + name + "' has the wrong number of layers.");
+
+    Kokkos::deep_copy(out, e.profile);
+}
+
+
+Array_2d<const TF> Gas_concs::get_field(const std::string& name) const
+{
+    const auto it = gases.find(normalise(name));
+    if (it == gases.end())
+        throw std::invalid_argument("Gas '" + name + "' is not in the concentrations.");
+
+    if (it->second.kind != Kind::Field)
+        throw std::invalid_argument("Gas '" + name + "' is not a field.");
+
+    return it->second.field;
+}

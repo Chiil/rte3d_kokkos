@@ -78,7 +78,7 @@ namespace Solver
     // the one g-point's working set that every iteration reuses. Built by prepare().
     struct Solve_state
     {
-        Array_3d<TF> col_gas;   // (ngas+1, nlay, ncol)
+        Col_gas col_gas;        // (ngas+1, nlay, ncol), constant gases not stored
         Interp_state interp;
         int sfc_lay = 0;        // 0-based layer adjacent to the surface
 

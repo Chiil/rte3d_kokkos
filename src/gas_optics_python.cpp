@@ -78,7 +78,7 @@ void Gas_optics::init_python_bindings(py::module_& m)
                     Numpy::to_device_3d<TF>(vmr_ref, "vmr_ref"),
                     play_d,
                     Numpy::to_device_2d<TF>(tlay, "tlay"),
-                    Numpy::to_device_3d<TF>(col_gas, "col_gas"),
+                    Col_gas::from_full(Numpy::to_device_3d<TF>(col_gas, "col_gas")),
                     state);
 
             // Test support: the reference returns fmajor and fminor, which we
@@ -146,7 +146,7 @@ void Gas_optics::init_python_bindings(py::module_& m)
             auto flavor_d = Numpy::to_device_2d<int>(item<int>(kdist, "flavor"), "flavor");
             auto play_d = Numpy::to_device_2d<TF>(play, "play");
             auto tlay_d = Numpy::to_device_2d<TF>(tlay, "tlay");
-            auto col_gas_d = Numpy::to_device_3d<TF>(col_gas, "col_gas");
+            auto col_gas_d = Col_gas::from_full(Numpy::to_device_3d<TF>(col_gas, "col_gas"));
 
             // The kernels rebuild the binary-species interpolation themselves.
             k.flavor = flavor_d;
@@ -205,7 +205,7 @@ void Gas_optics::init_python_bindings(py::module_& m)
 
             auto flavor_d = Numpy::to_device_2d<int>(item<int>(kdist, "flavor"), "flavor");
             auto play_d = Numpy::to_device_2d<TF>(play, "play");
-            auto col_gas_d = Numpy::to_device_3d<TF>(col_gas, "col_gas");
+            auto col_gas_d = Col_gas::from_full(Numpy::to_device_3d<TF>(col_gas, "col_gas"));
 
             k.flavor = flavor_d;
             k.vmr_ref = Numpy::to_device_3d<TF>(vmr_ref, "vmr_ref");
@@ -268,7 +268,7 @@ void Gas_optics::init_python_bindings(py::module_& m)
 
             auto flavor_d = Numpy::to_device_2d<int>(item<int>(kdist, "flavor"), "flavor");
             auto play_d = Numpy::to_device_2d<TF>(play, "play");
-            auto col_gas_d = Numpy::to_device_3d<TF>(col_gas, "col_gas");
+            auto col_gas_d = Col_gas::from_full(Numpy::to_device_3d<TF>(col_gas, "col_gas"));
 
             k.flavor = flavor_d;
             k.vmr_ref = Numpy::to_device_3d<TF>(vmr_ref, "vmr_ref");

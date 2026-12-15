@@ -120,6 +120,62 @@ struct Kdist_file
 };
 
 
+// Column amounts [molecules/cm2] of dry air and of every gas of a k-distribution, read
+// as col_gas(igas, ilay, icol) with igas 0 dry air and gas_names[i] at i+1, as the
+// reference's col_gas(ncol, nlay, 0:ngas).
+//
+// Nothing but the dry air column is stored. Every gas is its mixing ratio times the
+// dry air column, formed where it is read: from a row of a small (ngas+1, nlay) table
+// for a gas given as a scalar or a profile, and straight from the Gas_concs field for
+// a gas given as a field. Storing them as the reference does made this the largest
+// array of a solve, (ngas+1) full fields where one will do.
+//
+// The fields are not owned: a Col_gas made by Gas_optics::compute_col_gas is valid as
+// long as the Gas_concs it was made from is not changed.
+struct Col_gas
+{
+    // A view of one gas's (nlay, ncol) field, as a pointer: the fields are separate
+    // Views in Gas_concs and a kernel needs to pick one by index.
+    struct Field { const TF* data; };
+
+    Array_2d<const TF> dry;      // (nlay, ncol)
+    Array_1d<const Field> field; // (nfield) the gases given as fields
+    Array_2d<const TF> vmr;      // (ngas+1, nlay) mixing ratio of the other gases
+    Array_1d<const int> slot;    // (ngas+1) index into field, or -1 for a row of vmr
+
+    // Whether field holds mixing ratios, as compute_col_gas makes it, or column
+    // amounts, as from_full does.
+    bool fields_are_vmr = true;
+
+    // The full array from_full wraps, kept alive here.
+    Array_3d<const TF> owned;
+
+    KOKKOS_INLINE_FUNCTION
+    TF operator()(const int igas, const int ilay, const int icol) const
+    {
+        if (igas == 0)
+            return dry(ilay, icol);
+
+        const int s = slot(igas);
+        if (s < 0)
+            return mul_rn(vmr(igas, ilay), dry(ilay, icol));
+
+        const TF f = field(s).data[std::size_t(ilay)*dry.extent(1) + icol];
+        return fields_are_vmr ? mul_rn(f, dry(ilay, icol)) : f;
+    }
+
+    int ngas_plus_1() const { return static_cast<int>(slot.extent(0)); }
+    int nlay() const { return static_cast<int>(dry.extent(0)); }
+    int ncol() const { return static_cast<int>(dry.extent(1)); }
+
+    // Test support: wrap a full (ngas+1, nlay, ncol) array of column amounts.
+    static Col_gas from_full(const Array_3d<const TF>& col_gas);
+
+    // Test support: the full (ngas+1, nlay, ncol) array.
+    Array_3d<TF> to_full() const;
+};
+
+
 // The gas-optics k-distribution: everything read from the coefficient file that the
 // optical depth kernels need.
 //
@@ -194,7 +250,7 @@ namespace Gas_optics
             const Array_3d<const TF>& vmr_ref,      // (ntemp, ngas+1, 2)
             const Array_2d<const TF>& play,         // (nlay, ncol)
             const Array_2d<const TF>& tlay,         // (nlay, ncol)
-            const Array_3d<const TF>& col_gas,      // (ngas+1, nlay, ncol)
+            const Col_gas& col_gas,                 // (ngas+1, nlay, ncol)
             const Interp_state& state);
 
     // The same, taking its arguments from a loaded k-distribution and allocating the
@@ -203,7 +259,7 @@ namespace Gas_optics
             const Kdist_gas& k,
             const Array_2d<const TF>& play,      // (nlay, ncol)
             const Array_2d<const TF>& tlay,      // (nlay, ncol)
-            const Array_3d<const TF>& col_gas);  // (ngas+1, nlay, ncol)
+            const Col_gas& col_gas);             // (ngas+1, nlay, ncol)
 
     // Whether the layers run from the top of the atmosphere down, which is to say
     // pressure increases along them. Decided from the first column, as the reference
@@ -219,7 +275,7 @@ namespace Gas_optics
             const Interp_state& state,
             const Array_2d<const TF>& play,     // (nlay, ncol)
             const Array_2d<const TF>& tlay,     // (nlay, ncol)
-            const Array_3d<const TF>& col_gas,  // (ngas+1, nlay, ncol)
+            const Col_gas& col_gas,             // (ngas+1, nlay, ncol)
             const int igpt,
             const Array_map_2d<TF>& tau);       // (nlay, ncol), accumulated into
 
@@ -236,7 +292,7 @@ namespace Gas_optics
             const Interp_state& state,
             const Array_2d<const TF>& play,     // (nlay, ncol)
             const Array_2d<const TF>& tlay,     // (nlay, ncol)
-            const Array_3d<const TF>& col_gas,  // (ngas+1, nlay, ncol)
+            const Col_gas& col_gas,             // (ngas+1, nlay, ncol)
             const int igpt,
             const Array_map_2d<TF>& tau,        // (nlay, ncol)
             const Array_map_2d<TF>& pfrac);     // (nlay, ncol)
@@ -246,7 +302,7 @@ namespace Gas_optics
             const Interp_state& state,
             const Array_2d<const TF>& play,     // (nlay, ncol)
             const Array_2d<const TF>& tlay,     // (nlay, ncol)
-            const Array_3d<const TF>& col_gas,  // (ngas+1, nlay, ncol)
+            const Col_gas& col_gas,             // (ngas+1, nlay, ncol)
             const int igpt,
             const Array_map_2d<TF>& tau,        // (nlay, ncol)
             const Array_map_2d<TF>& ssa,        // (nlay, ncol)
@@ -262,16 +318,16 @@ namespace Gas_optics
 
     // Column gas amounts for every gas the k-distribution knows about, in the order
     // given by gas_names. Index 0 of the gas dimension is dry air, as in the
-    // reference's 0:ngas bounds.
+    // reference's 0:ngas bounds. Only the gases given as fields are stored; see
+    // Col_gas.
     //
     // col_dry may be empty, in which case it is computed from plev and the water
     // vapour concentration.
-    void compute_col_gas(
+    Col_gas compute_col_gas(
             const Gas_concs& gas_concs,
             const std::vector<std::string>& gas_names,
             const Array_2d<const TF>& plev,      // (nlev, ncol)
-            const Array_2d<const TF>& col_dry,   // (nlay, ncol), may be empty
-            const Array_3d<TF>& col_gas);        // (ngas+1, nlay, ncol)
+            const Array_2d<const TF>& col_dry);  // (nlay, ncol), may be empty
 
     // Reduce a coefficient file to the gases the host actually supplies, and build
     // every derived index array. Reference: load / init_abs_coeffs, plus the helpers
@@ -319,7 +375,7 @@ namespace Gas_optics
             const Kdist_gas& k,
             const Interp_state& state,
             const Array_2d<const TF>& col_dry,       // (nlay, ncol)
-            const Array_3d<const TF>& col_gas,       // (ngas+1, nlay, ncol)
+            const Col_gas& col_gas,                  // (ngas+1, nlay, ncol)
             const int igpt,
             const Array_map_2d<TF>& tau_rayleigh);   // (nlay, ncol)
 
@@ -343,7 +399,7 @@ namespace Gas_optics
     void compute_pfrac(
             const Kdist_gas& k,
             const Interp_state& state,
-            const Array_3d<const TF>& col_gas,   // (ngas+1, nlay, ncol)
+            const Col_gas& col_gas,              // (ngas+1, nlay, ncol)
             const int igpt,
             const Array_map_2d<TF>& pfrac);      // (nlay, ncol)
 
