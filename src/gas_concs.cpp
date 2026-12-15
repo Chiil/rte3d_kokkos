@@ -66,7 +66,7 @@ std::vector<std::string> Gas_concs::names() const
 }
 
 
-void Gas_concs::get_vmr(const std::string& name, const Array_2d<TF>& out) const
+void Gas_concs::get_vmr(const std::string& name, const Array_map_2d<TF>& out) const
 {
     const auto it = gases.find(normalise(name));
     if (it == gases.end())

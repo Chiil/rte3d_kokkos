@@ -31,7 +31,7 @@ class Gas_concs
 
         // Fill out(nlay, ncol) with this gas, broadcasting a scalar or profile.
         // Throws if the gas is absent.
-        void get_vmr(const std::string& name, const Array_2d<TF>& out) const;
+        void get_vmr(const std::string& name, const Array_map_2d<TF>& out) const;
 
         static std::string normalise(const std::string& name);
 

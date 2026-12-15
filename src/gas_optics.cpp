@@ -698,9 +698,9 @@ namespace
 
 
 void Gas_optics::compute_col_dry(
-        const Array_2d<const TF>& vmr_h2o,
+        const Array_map_2d<const TF>& vmr_h2o,
         const Array_2d<const TF>& plev,
-        const Array_2d<TF>& col_dry)
+        const Array_map_2d<TF>& col_dry)
 {
     const int nlay = static_cast<int>(col_dry.extent(0));
     const int ncol = static_cast<int>(col_dry.extent(1));
@@ -735,45 +735,41 @@ void Gas_optics::compute_col_gas(
     if (static_cast<int>(col_gas.extent(0)) != ngas + 1)
         throw std::invalid_argument("col_gas must have ngas+1 entries in its gas dimension.");
 
-    // Gather the mixing ratios in the k-distribution's own gas order.
-    Array_3d<TF> vmr("vmr", ngas + 1, nlay, ncol);
-
+    // Everything is built in col_gas itself: the mixing ratios go into their own
+    // slices, the dry air column into slice 0, and the slices are then scaled by it in
+    // place. A full-size (ngas+1, nlay, ncol) mixing ratio array would double the
+    // memory this costs, and at the peak of a solve that is the largest array there is.
     for (int igas=0; igas<ngas; ++igas)
-    {
-        auto slice = Kokkos::subview(vmr, igas + 1, Kokkos::ALL, Kokkos::ALL);
-        Array_2d<TF> gas(Kokkos::view_alloc("vmr_gas", Kokkos::WithoutInitializing), nlay, ncol);
+        gas_concs.get_vmr(gas_names[igas], slice_2d(col_gas, igas + 1));
 
-        gas_concs.get_vmr(gas_names[igas], gas);
-        Kokkos::deep_copy(slice, gas);
-    }
+    const Array_map_2d<TF> col_dry_out = slice_2d(col_gas, 0);
 
-    // Dry air column, supplied or derived from the water vapour profile.
-    Array_2d<TF> col_dry_work;
     if (col_dry.size() > 0)
-    {
-        col_dry_work = Array_2d<TF>(Kokkos::view_alloc("col_dry", Kokkos::WithoutInitializing), nlay, ncol);
-        Kokkos::deep_copy(col_dry_work, col_dry);
-    }
+        Kokkos::deep_copy(col_dry_out, col_dry);
     else
     {
-        col_dry_work = Array_2d<TF>(Kokkos::view_alloc("col_dry", Kokkos::WithoutInitializing), nlay, ncol);
+        // Derived from the water vapour, which is normally one of the gases already
+        // gathered above.
+        const auto it_h2o = std::find(gas_names.begin(), gas_names.end(), "h2o");
 
-        Array_2d<TF> vmr_h2o(Kokkos::view_alloc("vmr_h2o", Kokkos::WithoutInitializing), nlay, ncol);
-        gas_concs.get_vmr("h2o", vmr_h2o);
+        if (it_h2o != gas_names.end())
+        {
+            const int igas_h2o = static_cast<int>(it_h2o - gas_names.begin());
+            compute_col_dry(slice_2d(col_gas, igas_h2o + 1), plev, col_dry_out);
+        }
+        else
+        {
+            Array_2d<TF> vmr_h2o(Kokkos::view_alloc("vmr_h2o", Kokkos::WithoutInitializing), nlay, ncol);
+            gas_concs.get_vmr("h2o", vmr_h2o);
 
-        compute_col_dry(vmr_h2o, plev, col_dry_work);
+            compute_col_dry(vmr_h2o, plev, col_dry_out);
+        }
     }
 
-    const Array_3d<const TF> vmr_c = vmr;
-    const Array_2d<const TF> col_dry_c = col_dry_work;
-
-    parallel_for_3d("compute_col_gas", {0, 0, 0}, {ngas + 1, nlay, ncol},
+    parallel_for_3d("compute_col_gas", {1, 0, 0}, {ngas + 1, nlay, ncol},
         KOKKOS_LAMBDA(const int igas, const int ilay, const int icol)
         {
-            // Index 0 is dry air itself.
-            col_gas(igas, ilay, icol) = igas == 0
-                    ? col_dry_c(ilay, icol)
-                    : vmr_c(igas, ilay, icol) * col_dry_c(ilay, icol);
+            col_gas(igas, ilay, icol) *= col_gas(0, ilay, icol);
         });
 }
 

@@ -256,9 +256,9 @@ namespace Gas_optics
     // the level pressures, at constant gravity. Reference: get_layer_number, which
     // replaced get_col_dry and its latitude option in rte-rrtmgp #403.
     void compute_col_dry(
-            const Array_2d<const TF>& vmr_h2o,   // (nlay, ncol)
-            const Array_2d<const TF>& plev,      // (nlev, ncol)
-            const Array_2d<TF>& col_dry);        // (nlay, ncol)
+            const Array_map_2d<const TF>& vmr_h2o,   // (nlay, ncol)
+            const Array_2d<const TF>& plev,          // (nlev, ncol)
+            const Array_map_2d<TF>& col_dry);        // (nlay, ncol)
 
     // Column gas amounts for every gas the k-distribution knows about, in the order
     // given by gas_names. Index 0 of the gas dimension is dry air, as in the
