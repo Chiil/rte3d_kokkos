@@ -129,3 +129,101 @@ def test_ice_roughness_matters(rte3d):
     assert errors[ICERGH] < matched
     for icergh in (0, 2):
         assert errors[icergh] > 1.0, f'roughness {icergh} should differ visibly'
+
+
+def _solve_lw_with(rte3d, kdist, cloud_optics, gas_concs, atm, sfc_emis):
+    ncol = atm['play'].shape[1]
+    out = rte3d.solve_lw(
+        kdist, gas_concs, False,
+        atm['play'], atm['plev'], atm['tlay'], atm['tlev'], atm['tsfc'],
+        secants=np.full((1, ncol), 1.0/0.6096748751), weights=np.array([1.0]),
+        sfc_emis=sfc_emis,
+        cloud_optics=cloud_optics, clwp=atm['lwp'], ciwp=atm['iwp'],
+        reliq=atm['rel'], dgice=atm['dei'])
+
+    return out['flux_up'], out['flux_dn']
+
+
+def _solve_sw_with(rte3d, kdist, cloud_optics, gas_concs, atm, sfc_alb, inc_flux_dir):
+    nlay = atm['play'].shape[0]
+    ncol = atm['play'].shape[1]
+    out = rte3d.solve_sw(
+        kdist, gas_concs, False,
+        atm['play'], atm['plev'], atm['tlay'],
+        mu0=np.full((nlay, ncol), 0.86),
+        sfc_alb_dir=sfc_alb, sfc_alb_dif=sfc_alb, inc_flux_dir=inc_flux_dir,
+        cloud_optics=cloud_optics, clwp=atm['lwp'], ciwp=atm['iwp'],
+        reliq=atm['rel'], dgice=atm['dei'], delta_cloud=True)
+
+    return out['flux_up'], out['flux_dn'], out['flux_dir']
+
+
+@requires_data
+def test_boundary_conditions_broadcast_longwave(rte3d):
+    """A boundary condition with an extent of 1 is the same value along that dimension.
+
+    A host model with a uniform surface then passes a few numbers instead of ngpt*ncol
+    of them. Broadcast or spelled out, the solver sees the same values, so the fluxes
+    agree bit for bit; and a spatially varying field still varies.
+    """
+    kdist, cloud_optics, gas_concs, atm = _setup(
+        rte3d, 'rrtmgp-gas-lw-g256.nc', 'rrtmgp-clouds-lw-bnd.nc', LW_REF)
+    ngpt, ncol = kdist.ngpt, atm['play'].shape[1]
+
+    # One emissivity per column, and one per g-point.
+    by_col = np.linspace(0.9, 1.0, ncol)[None, :]
+    by_gpt = np.linspace(0.95, 0.99, ngpt)[:, None]
+
+    for small in (by_col, by_gpt, np.full((1, 1), 0.98)):
+        full = np.ascontiguousarray(np.broadcast_to(small, (ngpt, ncol)))
+        expected = _solve_lw_with(rte3d, kdist, cloud_optics, gas_concs, atm, full)
+        actual = _solve_lw_with(rte3d, kdist, cloud_optics, gas_concs, atm, small)
+
+        for a, e in zip(actual, expected):
+            np.testing.assert_array_equal(a, e)
+
+    # The column variation reaches the fluxes: the upward surface flux follows it.
+    up, _ = _solve_lw_with(rte3d, kdist, cloud_optics, gas_concs, atm, by_col)
+    up_uniform, _ = _solve_lw_with(
+        rte3d, kdist, cloud_optics, gas_concs, atm, np.full((1, 1), 0.95))
+    assert not np.array_equal(up[0], up_uniform[0])
+
+    with pytest.raises(ValueError, match='sfc_emis'):
+        _solve_lw_with(rte3d, kdist, cloud_optics, gas_concs, atm, np.full((2, ncol), 0.98))
+
+
+@requires_data
+def test_boundary_conditions_broadcast_shortwave(rte3d):
+    """As for the longwave: albedo and incident flux, each in every broadcast shape."""
+    kdist, cloud_optics, gas_concs, atm = _setup(
+        rte3d, 'rrtmgp-gas-sw-g224.nc', 'rrtmgp-clouds-sw-bnd.nc', SW_REF)
+    ngpt, ncol = kdist.ngpt, atm['play'].shape[1]
+
+    alb_by_col = np.linspace(0.05, 0.3, ncol)[None, :]
+    toa_by_gpt = kdist.solar_source[:, None].astype(np.float64)
+
+    def full(a):
+        return np.ascontiguousarray(np.broadcast_to(a, (ngpt, ncol)))
+
+    expected = _solve_sw_with(
+        rte3d, kdist, cloud_optics, gas_concs, atm, full(alb_by_col), full(toa_by_gpt))
+
+    for alb, toa in ((alb_by_col, toa_by_gpt), (full(alb_by_col), toa_by_gpt),
+                     (alb_by_col, full(toa_by_gpt))):
+        actual = _solve_sw_with(rte3d, kdist, cloud_optics, gas_concs, atm, alb, toa)
+        for a, e in zip(actual, expected):
+            np.testing.assert_array_equal(a, e)
+
+    # A single number for both.
+    expected = _solve_sw_with(
+        rte3d, kdist, cloud_optics, gas_concs, atm,
+        np.full((ngpt, ncol), 0.06), np.full((ngpt, ncol), 5.0))
+    actual = _solve_sw_with(
+        rte3d, kdist, cloud_optics, gas_concs, atm,
+        np.full((1, 1), 0.06), np.full((1, 1), 5.0))
+    for a, e in zip(actual, expected):
+        np.testing.assert_array_equal(a, e)
+
+    with pytest.raises(ValueError, match='inc_flux_dir'):
+        _solve_sw_with(rte3d, kdist, cloud_optics, gas_concs, atm,
+                       alb_by_col, np.full((ngpt, 2), 1.0))

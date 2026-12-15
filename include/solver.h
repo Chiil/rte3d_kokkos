@@ -200,6 +200,12 @@ namespace Solver
             const Flux_sink& flux_dir);
 
     // The whole spectrum: prepare, then loop the above and accumulate.
+    //
+    // The boundary conditions -- sfc_emis, inc_flux, sfc_alb_* and inc_flux_* -- are
+    // (ngpt, ncol), or have either extent 1 to be the same along that dimension:
+    // (1, ncol) is one value per column for every g-point, (ngpt, 1) one per g-point
+    // for every column, (1, 1) one number. Spatially uniform ones then cost nothing
+    // like ngpt*ncol of memory.
     void solve_lw(
             const Kdist_gas& k,
             const Gas_concs& gas_concs,
@@ -207,8 +213,8 @@ namespace Solver
             const bool top_at_1,
             const Array_2d<const TF>& secants,     // (nmus, ncol)
             const Array_1d<const TF>& weights,     // (nmus)
-            const Array_2d<const TF>& sfc_emis,    // (ngpt, ncol)
-            const Array_2d<const TF>& inc_flux,    // (ngpt, ncol), may be empty
+            const Array_2d<const TF>& sfc_emis,    // (ngpt|1, ncol|1)
+            const Array_2d<const TF>& inc_flux,    // (ngpt|1, ncol|1), may be empty
             const Cloud_input& clouds,
             const bool scattering,                 // solve with scattering, not by quadrature
             const Fluxes_out& fluxes);
@@ -219,10 +225,10 @@ namespace Solver
             const Atmosphere& atm,
             const bool top_at_1,
             const Array_2d<const TF>& mu0,             // (nlay, ncol)
-            const Array_2d<const TF>& sfc_alb_dir,     // (ngpt, ncol)
-            const Array_2d<const TF>& sfc_alb_dif,     // (ngpt, ncol)
-            const Array_2d<const TF>& inc_flux_dir,    // (ngpt, ncol)
-            const Array_2d<const TF>& inc_flux_dif,    // (ngpt, ncol), may be empty
+            const Array_2d<const TF>& sfc_alb_dir,     // (ngpt|1, ncol|1)
+            const Array_2d<const TF>& sfc_alb_dif,     // (ngpt|1, ncol|1)
+            const Array_2d<const TF>& inc_flux_dir,    // (ngpt|1, ncol|1)
+            const Array_2d<const TF>& inc_flux_dif,    // (ngpt|1, ncol|1), may be empty
             const Cloud_input& clouds,
             const Fluxes_out& fluxes);
 
@@ -250,7 +256,7 @@ namespace Solver
             const TF mu0,
             const TF azi,
             const Array_1d_h<const TF>& toa_src,      // (ngpt), on the host
-            const Array_2d<const TF>& sfc_alb_dir,    // (ngpt, ncol)
+            const Array_2d<const TF>& sfc_alb_dir,    // (ngpt|1, ncol|1), as solve_sw
             const Array_1d<const int>& sfc_type,      // (ncol), see Raytracer::trace_rays
             const Cloud_input& clouds,
             const Raytracer::Fluxes_rt& fluxes,
@@ -291,7 +297,7 @@ namespace Solver
             const Raytracer_lw::Grid& grid,
             const int photons_per_pixel,
             const bool independent_column,
-            const Array_2d<const TF>& sfc_emis,   // (ngpt, ncol)
+            const Array_2d<const TF>& sfc_emis,   // (ngpt|1, ncol|1), as solve_lw
             const Array_2d<const TF>& secants,    // (nmus, ncol) for the fallback
             const Array_1d<const TF>& weights,    // (nmus)
             const TF min_mfp_grid_ratio,

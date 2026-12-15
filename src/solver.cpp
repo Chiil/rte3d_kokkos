@@ -1,4 +1,5 @@
 #include <stdexcept>
+#include <string>
 #include <type_traits>
 
 #include "fluxes.h"
@@ -8,6 +9,80 @@
 #include "rte_lw.h"
 #include "rte_sw.h"
 #include "solver.h"
+
+
+namespace
+{
+    // Broadcast row `row` of a single-column (n, 1) array into an (ncol) one. A functor
+    // rather than a lambda, since it is launched from a member function.
+    struct Broadcast_column
+    {
+        Array_1d<TF> dst;
+        Array_2d<const TF> src;
+        int row;
+
+        KOKKOS_INLINE_FUNCTION
+        void operator()(const int icol) const { dst(icol) = src(row, 0); }
+    };
+
+
+    // A boundary condition of a whole-spectrum solve: the surface albedo or
+    // emissivity, or the incident flux. Given per g-point and column as (ngpt, ncol),
+    // or with either extent 1 to mean the same value along that dimension: (1, ncol)
+    // for one value per column whatever the g-point, (ngpt, 1) for one per g-point in
+    // every column, (1, 1) for a single number. A host model with a uniform surface or
+    // sun then hands over a few numbers rather than ngpt*ncol of them, which at ngpt =
+    // 256 is as much memory as several (nlay, ncol) fields.
+    //
+    // The solvers want one g-point's (ncol) values. With ncol columns that is a row of
+    // the input itself; with one column it is broadcast into an (ncol) buffer of this
+    // struct's own, refilled only when the row changes. Empty stays empty.
+    struct Gpt_bc
+    {
+        Gpt_bc(const Array_2d<const TF>& bc, const int ngpt, const int ncol, const char* name) :
+            bc(bc)
+        {
+            if (bc.size() == 0)
+                return;
+
+            const int n0 = static_cast<int>(bc.extent(0));
+            const int n1 = static_cast<int>(bc.extent(1));
+
+            if ((n0 != ngpt && n0 != 1) || (n1 != ncol && n1 != 1))
+                throw std::invalid_argument(
+                        std::string(name) + " must be (ngpt, ncol), with either extent 1 "
+                        "to broadcast it along that dimension.");
+
+            if (n1 != ncol)
+                buf = Array_1d<TF>(Kokkos::view_alloc(std::string(name), Kokkos::WithoutInitializing), ncol);
+        }
+
+        Array_map_1d<const TF> operator()(const int igpt)
+        {
+            if (bc.size() == 0)
+                return Array_map_1d<const TF>();
+
+            const int row = bc.extent(0) == 1 ? 0 : igpt;
+
+            if (buf.size() == 0)
+                return slice_1d(bc, row);
+
+            if (row != filled)
+            {
+                parallel_for_1d("broadcast_gpt_bc", 0, buf.extent(0),
+                        Broadcast_column{buf, bc, row});
+
+                filled = row;
+            }
+
+            return Array_map_1d<const TF>(buf.data(), buf.extent(0));
+        }
+
+        Array_2d<const TF> bc;
+        Array_1d<TF> buf;   // (ncol), only when bc has a single column
+        int filled = -1;    // the row of bc that buf holds
+    };
+}
 
 
 Solver::Cloud_input Solver::make_clouds(
@@ -346,6 +421,10 @@ void Solver::solve_lw(
     int cloud_ibnd = -1;
 
     const int ngpt = static_cast<int>(k.kmajor.extent(0));
+    const int ncol = static_cast<int>(atm.play.extent(1));
+
+    Gpt_bc sfc_emis_gpt(sfc_emis, ngpt, ncol, "sfc_emis");
+    Gpt_bc inc_flux_gpt(inc_flux, ngpt, ncol, "inc_flux");
 
     for (int igpt=0; igpt<ngpt; ++igpt)
     {
@@ -358,8 +437,7 @@ void Solver::solve_lw(
         // the no-scattering solver never reads one back.
         solve_lw_gpt(
                 k, state, atm, top_at_1, igpt, secants, weights,
-                slice_1d(sfc_emis, igpt),
-                inc_flux.size() > 0 ? slice_1d(inc_flux, igpt) : Array_map_1d<const TF>(),
+                sfc_emis_gpt(igpt), inc_flux_gpt(igpt),
                 cloud, scattering,
                 sink(ibnd, fluxes.up, fluxes.up_byband),
                 sink(ibnd, fluxes.dn, fluxes.dn_byband),
@@ -394,6 +472,12 @@ void Solver::solve_sw(
     int cloud_ibnd = -1;
 
     const int ngpt = static_cast<int>(k.kmajor.extent(0));
+    const int ncol = static_cast<int>(atm.play.extent(1));
+
+    Gpt_bc sfc_alb_dir_gpt(sfc_alb_dir, ngpt, ncol, "sfc_alb_dir");
+    Gpt_bc sfc_alb_dif_gpt(sfc_alb_dif, ngpt, ncol, "sfc_alb_dif");
+    Gpt_bc inc_flux_dir_gpt(inc_flux_dir, ngpt, ncol, "inc_flux_dir");
+    Gpt_bc inc_flux_dif_gpt(inc_flux_dif, ngpt, ncol, "inc_flux_dif");
 
     for (int igpt=0; igpt<ngpt; ++igpt)
     {
@@ -406,10 +490,8 @@ void Solver::solve_sw(
         // put it in the totals; the two diffuse fluxes go straight there.
         solve_sw_gpt(
                 k, state, atm, top_at_1, igpt, mu0,
-                slice_1d(sfc_alb_dir, igpt), slice_1d(sfc_alb_dif, igpt),
-                slice_1d(inc_flux_dir, igpt),
-                inc_flux_dif.size() > 0 ? slice_1d(inc_flux_dif, igpt)
-                                        : Array_map_1d<const TF>(),
+                sfc_alb_dir_gpt(igpt), sfc_alb_dif_gpt(igpt),
+                inc_flux_dir_gpt(igpt), inc_flux_dif_gpt(igpt),
                 cloud,
                 sink(ibnd, fluxes.up, fluxes.up_byband),
                 sink(ibnd, fluxes.dn, fluxes.dn_byband),
@@ -447,6 +529,8 @@ void Solver::solve_sw_rt(
 
     const int ngpt = static_cast<int>(k.kmajor.extent(0));
 
+    Gpt_bc sfc_alb_dir_gpt(sfc_alb_dir, ngpt, static_cast<int>(atm.play.extent(1)), "sfc_alb_dir");
+
     for (int igpt=0; igpt<ngpt; ++igpt)
     {
         // Absorption and Rayleigh scattering, as the two-stream path computes them.
@@ -458,7 +542,7 @@ void Solver::solve_sw_rt(
         Raytracer::trace_rays(
                 grid, top_at_1, independent_column, photons_per_pixel, igpt,
                 state.tau, state.ssa, cloud.tau, cloud.ssa, cloud.g,
-                slice_1d(sfc_alb_dir, igpt),
+                sfc_alb_dir_gpt(igpt),
                 Array_map_1d<const int>(sfc_type.data(), sfc_type.extent(0)),
                 mu0, azi, toa_src(igpt)*mu0, TF(0.),
                 fluxes, scratch, seed);
@@ -490,6 +574,8 @@ int Solver::solve_lw_rt(
     const Solve_state state = prepare(
             k, gas_concs, atm, true, false, weights, scattering);
     const auto scratch = Raytracer_lw::Scratch::make(grid);
+
+    Gpt_bc sfc_emis_gpt(sfc_emis, ngpt, ncol, "sfc_emis");
 
     // The shortest gas mean free path the box may hold before the tracer gives up on
     // it, as an extinction: a mean free path of ratio*min(dx, dy) is an extinction of
@@ -641,7 +727,7 @@ int Solver::solve_lw_rt(
                     state.tau, Array_map_2d<const TF>(),
                     cloud.tau, cloud.ssa, cloud.g,
                     state.lay_source, state.sfc_source,
-                    slice_1d(sfc_emis, igpt),
+                    sfc_emis_gpt(igpt),
                     TF(0.), lump_dn, lump_up,
                     fluxes, scratch, seed);
         }
@@ -653,7 +739,7 @@ int Solver::solve_lw_rt(
             // here: its cell's net flux is simply what the column loses between the
             // box's top cell and the top of the atmosphere.
             solve_lw_gpt(k, state, atm, top_at_1, igpt, secants, weights,
-                         slice_1d(sfc_emis, igpt), Array_map_1d<const TF>(),
+                         sfc_emis_gpt(igpt), Array_map_1d<const TF>(),
                          cloud, scattering, up, dn, Array_2d<TF>());
 
             Raytracer_lw::add_plane_parallel(
