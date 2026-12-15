@@ -694,6 +694,18 @@ namespace
     constexpr TF m_dry = TF(0.028964);
     constexpr TF avogad = TF(6.02214076e23);
     constexpr TF grav = TF(9.80665);
+
+    // The dry air column of one layer [molecules/cm2] from its pressure thickness and
+    // water vapour mixing ratio: get_layer_number gives molecules/m2, in this order of
+    // operations; the reference then converts to molecules/cm2.
+    KOKKOS_INLINE_FUNCTION
+    TF col_dry_cell(const TF delta_plev, const TF vmr)
+    {
+        const TF fact = TF(1.) / (TF(1.) + vmr);
+        const TF m_air = (m_dry + m_h2o * vmr) * fact;
+
+        return delta_plev / grav * avogad * fact / m_air * TF(1.e-4);
+    }
 }
 
 
@@ -709,14 +721,7 @@ void Gas_optics::compute_col_dry(
         KOKKOS_LAMBDA(const int ilay, const int icol)
         {
             const TF delta_plev = Kokkos::abs(plev(ilay, icol) - plev(ilay + 1, icol));
-
-            const TF vmr = vmr_h2o(ilay, icol);
-            const TF fact = TF(1.) / (TF(1.) + vmr);
-            const TF m_air = (m_dry + m_h2o * vmr) * fact;
-
-            // get_layer_number gives molecules/m2, in this order of operations; the
-            // reference then converts to molecules/cm2.
-            col_dry(ilay, icol) = delta_plev / grav * avogad * fact / m_air * TF(1.e-4);
+            col_dry(ilay, icol) = col_dry_cell(delta_plev, vmr_h2o(ilay, icol));
         });
 }
 
@@ -750,6 +755,7 @@ Col_gas Col_gas::from_full(const Array_3d<const TF>& col_gas)
     c.field = field;
     c.vmr = Array_2d<TF>("col_gas_vmr", ngas1, nlay);
     c.slot = slot;
+    c.field_ncol = ncol;
     c.fields_are_vmr = false;
     c.owned = col_gas;
 
@@ -773,34 +779,36 @@ Array_3d<TF> Col_gas::to_full() const
 }
 
 
-Col_gas Gas_optics::compute_col_gas(
+Col_gas Gas_optics::make_col_gas(
         const Gas_concs& gas_concs,
         const std::vector<std::string>& gas_names,
-        const Array_2d<const TF>& plev,
-        const Array_2d<const TF>& col_dry)
+        const int nlay,
+        const int ncol)
 {
     const int ngas = static_cast<int>(gas_names.size());
-    const int nlay = static_cast<int>(plev.extent(0)) - 1;
-    const int ncol = static_cast<int>(plev.extent(1));
 
     // The gases given as fields are read from Gas_concs, the others from a row per gas
     // of the (ngas+1, nlay) table. Row 0 and the rows of the fields stay zero and are
     // never read.
     Array_1d_h<int> slot_h("col_gas_slot_h", ngas + 1);
-    std::vector<Array_2d<const TF>> fields;
+    std::vector<const TF*> fields;
     Array_2d<TF> vmr("col_gas_vmr", ngas + 1, nlay);
+
+    const auto check_field = [&](const std::string& name)
+    {
+        const Array_2d<const TF> f = gas_concs.get_field(name);
+        if (static_cast<int>(f.extent(0)) != nlay || static_cast<int>(f.extent(1)) != ncol)
+            throw std::invalid_argument("Field for gas '" + name + "' has the wrong shape.");
+        return f.data();
+    };
 
     slot_h(0) = -1;
     for (int igas=0; igas<ngas; ++igas)
     {
         if (gas_concs.is_field(gas_names[igas]))
         {
-            const Array_2d<const TF> f = gas_concs.get_field(gas_names[igas]);
-            if (static_cast<int>(f.extent(0)) != nlay || static_cast<int>(f.extent(1)) != ncol)
-                throw std::invalid_argument("Field for gas '" + gas_names[igas] + "' has the wrong shape.");
-
             slot_h(igas + 1) = static_cast<int>(fields.size());
-            fields.push_back(f);
+            fields.push_back(check_field(gas_names[igas]));
         }
         else
         {
@@ -813,7 +821,7 @@ Col_gas Gas_optics::compute_col_gas(
 
     Array_1d_h<Col_gas::Field> field_h("col_gas_field_h", nfield);
     for (int i=0; i<nfield; ++i)
-        field_h(i).data = fields[i].data();
+        field_h(i).data = fields[i];
 
     Array_1d<int> slot(Kokkos::view_alloc("col_gas_slot", Kokkos::WithoutInitializing), ngas + 1);
     Array_1d<Col_gas::Field> field(
@@ -821,33 +829,83 @@ Col_gas Gas_optics::compute_col_gas(
     Kokkos::deep_copy(slot, slot_h);
     Kokkos::deep_copy(field, field_h);
 
-    Array_2d<const TF> dry;
-
-    if (col_dry.size() > 0)
-        dry = col_dry;
-    else
-    {
-        Array_2d<TF> dry_out(Kokkos::view_alloc("col_dry", Kokkos::WithoutInitializing), nlay, ncol);
-
-        // Derived from the water vapour, normally one of the fields.
-        if (gas_concs.is_field("h2o"))
-            compute_col_dry(gas_concs.get_field("h2o"), plev, dry_out);
-        else
-        {
-            Array_2d<TF> vmr_h2o(Kokkos::view_alloc("vmr_h2o", Kokkos::WithoutInitializing), nlay, ncol);
-            gas_concs.get_vmr("h2o", vmr_h2o);
-
-            compute_col_dry(vmr_h2o, plev, dry_out);
-        }
-
-        dry = dry_out;
-    }
-
     Col_gas c;
-    c.dry = dry;
     c.field = field;
     c.vmr = vmr;
     c.slot = slot;
+    c.field_ncol = ncol;
+
+    // The water vapour, for a dry air column the caller does not give.
+    if (gas_concs.contains("h2o"))
+    {
+        if (gas_concs.is_field("h2o"))
+            c.h2o_field = check_field("h2o");
+        else
+        {
+            Array_1d<TF> profile(Kokkos::view_alloc("h2o_profile", Kokkos::WithoutInitializing), nlay);
+            gas_concs.get_vmr_profile("h2o", Array_map_1d<TF>(profile.data(), nlay));
+            c.h2o_profile = profile;
+        }
+    }
+
+    return c;
+}
+
+
+void Gas_optics::set_col_gas_columns(
+        Col_gas& c,
+        const Array_2d<const TF>& plev,
+        const Array_2d<const TF>& col_dry,
+        const int c0,
+        const Array_2d<TF>& dry)
+{
+    c.col_offset = c0;
+
+    if (col_dry.size() > 0)
+    {
+        c.dry = col_dry;
+        return;
+    }
+
+    if (c.h2o_field == nullptr && c.h2o_profile.size() == 0)
+        throw std::invalid_argument("Gas 'h2o' is not in the concentrations.");
+
+    const int nlay = static_cast<int>(dry.extent(0));
+    const int ncol = static_cast<int>(dry.extent(1));
+
+    const TF* h2o_field = c.h2o_field;
+    const auto h2o_profile = c.h2o_profile;
+    const int field_ncol = c.field_ncol;
+
+    parallel_for_2d("compute_col_dry_block", {0, 0}, {nlay, ncol},
+        KOKKOS_LAMBDA(const int ilay, const int icol)
+        {
+            const TF vmr = h2o_field != nullptr
+                    ? h2o_field[std::size_t(ilay)*field_ncol + Kokkos::min(c0 + icol, field_ncol - 1)]
+                    : h2o_profile(ilay);
+
+            const TF delta_plev = Kokkos::abs(plev(ilay, icol) - plev(ilay + 1, icol));
+            dry(ilay, icol) = col_dry_cell(delta_plev, vmr);
+        });
+
+    c.dry = dry;
+}
+
+
+Col_gas Gas_optics::compute_col_gas(
+        const Gas_concs& gas_concs,
+        const std::vector<std::string>& gas_names,
+        const Array_2d<const TF>& plev,
+        const Array_2d<const TF>& col_dry)
+{
+    const int nlay = static_cast<int>(plev.extent(0)) - 1;
+    const int ncol = static_cast<int>(plev.extent(1));
+
+    Col_gas c = make_col_gas(gas_concs, gas_names, nlay, ncol);
+
+    const Array_2d<TF> dry = col_dry.size() > 0 ? Array_2d<TF>()
+            : Array_2d<TF>(Kokkos::view_alloc("col_dry", Kokkos::WithoutInitializing), nlay, ncol);
+    set_col_gas_columns(c, plev, col_dry, 0, dry);
 
     return c;
 }

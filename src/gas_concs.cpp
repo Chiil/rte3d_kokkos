@@ -40,9 +40,20 @@ void Gas_concs::set_vmr(const std::string& name, const Array_2d<const TF>& vmr)
 {
     Entry e;
     e.kind = Kind::Field;
-    e.field = Array_2d<TF>(Kokkos::view_alloc("vmr_field", Kokkos::WithoutInitializing),
-                           vmr.extent(0), vmr.extent(1));
-    Kokkos::deep_copy(e.field, vmr);
+    Array_2d<TF> field(Kokkos::view_alloc("vmr_field", Kokkos::WithoutInitializing),
+                       vmr.extent(0), vmr.extent(1));
+    Kokkos::deep_copy(field, vmr);
+    e.field = field;
+
+    gases[normalise(name)] = e;
+}
+
+
+void Gas_concs::set_vmr_view(const std::string& name, const Array_2d<const TF>& vmr)
+{
+    Entry e;
+    e.kind = Kind::Field;
+    e.field = vmr;
 
     gases[normalise(name)] = e;
 }

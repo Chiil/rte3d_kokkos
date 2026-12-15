@@ -144,6 +144,45 @@ namespace Raytracer_lw
             const Scratch& scratch,
             const unsigned int seed = 0);
 
+    // The same in two steps, for a caller that builds the scene a block of columns at
+    // a time. bundle puts one block's optics and emission into the scratch: the
+    // (nlay, ncol) and (ncol) inputs are then those of ncol_blk columns from column c0
+    // of the box on, possibly in arrays wider than that; ncol_blk -1 is every column
+    // of the box. trace_bundled then traces the g-point once every block is in;
+    // sfc_emis is the whole box's there, and split says whether lump_dn and lump_up
+    // were given.
+    void bundle(
+            const Grid& grid,
+            const bool top_at_1,
+            const int nlay,
+            const Array_map_2d<const TF>& tau_gas,
+            const Array_map_2d<const TF>& ssa_gas,
+            const Array_map_2d<const TF>& tau_cld,
+            const Array_map_2d<const TF>& ssa_cld,
+            const Array_map_2d<const TF>& asy_cld,
+            const Array_map_2d<const TF>& lay_source,
+            const Array_map_1d<const TF>& sfc_source,
+            const Array_map_1d<const TF>& sfc_emis,
+            const TF inc_dif,
+            const Array_map_1d<const TF>& lump_dn,
+            const Array_map_1d<const TF>& lump_up,
+            const Scratch& scratch,
+            const int c0 = 0,
+            const int ncol_blk = -1);
+
+    void trace_bundled(
+            const Grid& grid,
+            const bool top_at_1,
+            const int nlay,
+            const bool independent_column,
+            const int photons_per_pixel,
+            const int igpt,
+            const Array_map_1d<const TF>& sfc_emis,    // (ncol)
+            const bool split,
+            const Fluxes_lw& fluxes,
+            const Scratch& scratch,
+            const unsigned int seed = 0);
+
     // Add a plane-parallel solve of one g-point into the ray tracer's own fluxes.
     //
     // Where a g-point's gas is opaque on the scale of a grid cell, a photon cannot
@@ -162,7 +201,9 @@ namespace Raytracer_lw
             const int nlay,
             const Array_map_2d<const TF>& flux_up,   // (nlay+1, ncol)
             const Array_map_2d<const TF>& flux_dn,   // (nlay+1, ncol)
-            const Fluxes_lw& fluxes);
+            const Fluxes_lw& fluxes,
+            const int c0 = 0,
+            const int ncol_blk = -1);   // a block, as for bundle
 
     void init_python_bindings(py::module_& m);
 }

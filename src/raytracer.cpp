@@ -93,9 +93,11 @@ void Raytracer::bundle_optics(
         const Array_map_2d<const TF>& tau_cld,
         const Array_map_2d<const TF>& ssa_cld,
         const Array_map_2d<const TF>& asy_cld,
-        const Array_2d<Optics_cell>& optics)
+        const Array_2d<Optics_cell>& optics,
+        const int c0,
+        const int ncol_blk)
 {
-    const int ncol = grid.ncol();
+    const int ncol = ncol_blk < 0 ? grid.ncol() : ncol_blk;
     const auto z_lev = grid.z_lev_d;
     const bool clouds = tau_cld.size() > 0;
 
@@ -117,7 +119,7 @@ void Raytracer::bundle_optics(
 
             // Written as one struct so the store is as wide as the load the
             // walk will make of it.
-            optics(k, icol) = Optics_cell{
+            optics(k, c0 + icol) = Optics_cell{
                     Kokkos::max(k_ext_min(), k_gas + k_cld),
                     gas_scatters ? k_gas*ssa_gas(ilay, icol) : TF(0.),
                     cld_scatters ? k_cld*ssa_cld(ilay, icol) : TF(0.),
@@ -137,9 +139,11 @@ void Raytracer::bundle_optics_tod(
         const Array_map_2d<const TF>& tau_cld,
         const Array_map_2d<const TF>& ssa_cld,
         const Array_map_2d<const TF>& asy_cld,
-        const Array_2d<Optics_cell>& optics)
+        const Array_2d<Optics_cell>& optics,
+        const int c0,
+        const int ncol_blk)
 {
-    const int ncol = grid.ncol();
+    const int ncol = ncol_blk < 0 ? grid.ncol() : ncol_blk;
     const int ktod = grid.nz - 1;
     const TF dz_inv = TF(1.)/grid.dz(ktod);
     const bool clouds = tau_cld.size() > 0;
@@ -176,7 +180,7 @@ void Raytracer::bundle_optics_tod(
                 }
             }
 
-            optics(ktod, icol) = Optics_cell{
+            optics(ktod, c0 + icol) = Optics_cell{
                     Kokkos::max(k_ext_min(), (tau_gas_sum + tau_cld_sum)*dz_inv),
                     sca_gas_sum*dz_inv,
                     sca_cld_sum*dz_inv,
@@ -468,12 +472,35 @@ void Raytracer::trace_rays(
         const unsigned int seed)
 {
     const int nlay = static_cast<int>(tau_gas.extent(0));
-    const int ncol = grid.ncol();
 
     bundle_optics(grid, top_at_1, nlay, tau_gas, ssa_gas, tau_cld, ssa_cld, asy_cld,
                   scratch.optics);
     bundle_optics_tod(grid, top_at_1, nlay, tau_gas, ssa_gas, tau_cld, ssa_cld, asy_cld,
                       scratch.optics);
+
+    trace_bundled(grid, top_at_1, nlay, independent_column, photons_per_pixel, igpt,
+                  sfc_alb, sfc_type, mu0, azi, inc_dir, inc_dif, fluxes, scratch, seed);
+}
+
+
+void Raytracer::trace_bundled(
+        const Grid& grid,
+        const bool top_at_1,
+        const int nlay,
+        const bool independent_column,
+        const int photons_per_pixel,
+        const int igpt,
+        const Array_map_1d<const TF>& sfc_alb,
+        const Array_map_1d<const int>& sfc_type,
+        const TF mu0,
+        const TF azi,
+        const TF inc_dir,
+        const TF inc_dif,
+        const Fluxes_rt& fluxes,
+        const Scratch& scratch,
+        const unsigned int seed)
+{
+    const int ncol = grid.ncol();
 
     create_knull_grid(
             grid,

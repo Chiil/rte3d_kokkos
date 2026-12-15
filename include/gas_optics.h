@@ -138,14 +138,25 @@ struct Col_gas
     // Views in Gas_concs and a kernel needs to pick one by index.
     struct Field { const TF* data; };
 
-    Array_2d<const TF> dry;      // (nlay, ncol)
+    Array_2d<const TF> dry;      // (nlay, ncol) of the columns in hand
     Array_1d<const Field> field; // (nfield) the gases given as fields
     Array_2d<const TF> vmr;      // (ngas+1, nlay) mixing ratio of the other gases
     Array_1d<const int> slot;    // (ngas+1) index into field, or -1 for a row of vmr
 
+    // The columns in hand may be a block of those the fields cover: column icol of
+    // the block is column col_offset + icol of the fields, which have field_ncol
+    // columns. A block padded past the last column reads the last one again.
+    int col_offset = 0;
+    int field_ncol = 0;
+
     // Whether field holds mixing ratios, as compute_col_gas makes it, or column
     // amounts, as from_full does.
     bool fields_are_vmr = true;
+
+    // Where the dry air column comes from when the caller gives none: the water
+    // vapour field, or else its profile. Host-side use only.
+    const TF* h2o_field = nullptr;
+    Array_1d<const TF> h2o_profile;   // (nlay)
 
     // The full array from_full wraps, kept alive here.
     Array_3d<const TF> owned;
@@ -160,7 +171,8 @@ struct Col_gas
         if (s < 0)
             return mul_rn(vmr(igas, ilay), dry(ilay, icol));
 
-        const TF f = field(s).data[std::size_t(ilay)*dry.extent(1) + icol];
+        const int jcol = Kokkos::min(col_offset + icol, field_ncol - 1);
+        const TF f = field(s).data[std::size_t(ilay)*field_ncol + jcol];
         return fields_are_vmr ? mul_rn(f, dry(ilay, icol)) : f;
     }
 
@@ -328,6 +340,25 @@ namespace Gas_optics
             const std::vector<std::string>& gas_names,
             const Array_2d<const TF>& plev,      // (nlev, ncol)
             const Array_2d<const TF>& col_dry);  // (nlay, ncol), may be empty
+
+    // compute_col_gas in two steps, for a solve that runs a block of columns at a
+    // time. make_col_gas does what does not depend on the columns: which gases are
+    // fields, where they are, and the mixing ratios of the others; its dry is empty.
+    // set_col_gas_columns then points it at the ncol_blk columns from c0 on, and
+    // computes their dry air column into dry from the block's plev -- or takes the
+    // block's col_dry if the caller gave one.
+    Col_gas make_col_gas(
+            const Gas_concs& gas_concs,
+            const std::vector<std::string>& gas_names,
+            const int nlay,
+            const int ncol);                     // of the fields, the whole domain
+
+    void set_col_gas_columns(
+            Col_gas& col_gas,
+            const Array_2d<const TF>& plev,      // (nlev, ncol_blk)
+            const Array_2d<const TF>& col_dry,   // (nlay, ncol_blk), may be empty
+            const int c0,
+            const Array_2d<TF>& dry);            // (nlay, ncol_blk), used if col_dry is empty
 
     // Reduce a coefficient file to the gases the host actually supplies, and build
     // every derived index array. Reference: load / init_abs_coeffs, plus the helpers

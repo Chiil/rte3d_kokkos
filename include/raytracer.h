@@ -275,12 +275,19 @@ namespace Raytracer
             const Array_map_2d<const TF>& tau_cld,   // (nlay, ncol), may be empty
             const Array_map_2d<const TF>& ssa_cld,   // (nlay, ncol), may be empty
             const Array_map_2d<const TF>& asy_cld,   // (nlay, ncol), may be empty
-            const Array_2d<Optics_cell>& optics);    // (nz, ncol)
+            const Array_2d<Optics_cell>& optics,     // (nz, ncol of the box)
+            const int c0 = 0,
+            const int ncol_blk = -1);
 
     // The top cell of the box holds everything above it: the atmosphere reaches far
     // higher than the part worth resolving in three dimensions, and lumping the rest
     // into one homogeneous cell keeps the optical depth right without the cells.
     // Call it after bundle_optics, which it overwrites the top row of.
+    //
+    // Both may be given a block of the box's columns rather than all of them: the
+    // optical depths are then those of ncol_blk columns from column c0 of the box on,
+    // possibly in arrays wider than that, and only those columns of optics are
+    // written. ncol_blk -1 is every column of the box.
     void bundle_optics_tod(
             const Grid& grid, const bool top_at_1, const int nlay,
             const Array_map_2d<const TF>& tau_gas,
@@ -288,7 +295,9 @@ namespace Raytracer
             const Array_map_2d<const TF>& tau_cld,
             const Array_map_2d<const TF>& ssa_cld,
             const Array_map_2d<const TF>& asy_cld,
-            const Array_2d<Optics_cell>& optics);
+            const Array_2d<Optics_cell>& optics,
+            const int c0 = 0,
+            const int ncol_blk = -1);
 
     // Largest extinction in each block of the coarse grid, which is what the
     // null-collision transport marches on.
@@ -335,6 +344,27 @@ namespace Raytracer
             const Array_map_2d<const TF>& asy_cld,   // (nlay, ncol), may be empty
             const Array_map_1d<const TF>& sfc_alb,   // (ncol)
             const Array_map_1d<const int>& sfc_type, // (ncol) Rt_common::Surface_type
+            const TF mu0,
+            const TF azi,
+            const TF inc_dir,
+            const TF inc_dif,
+            const Fluxes_rt& fluxes,
+            const Scratch& scratch,
+            const unsigned int seed = 0);
+
+    // The same in two steps, for a caller that builds the optics a block of columns
+    // at a time: bundle_optics and bundle_optics_tod into scratch.optics for every
+    // block, then trace_bundled for the g-point. nlay is the atmosphere's, which says
+    // whether the top cell is lumped.
+    void trace_bundled(
+            const Grid& grid,
+            const bool top_at_1,
+            const int nlay,
+            const bool independent_column,
+            const int photons_per_pixel,
+            const int igpt,
+            const Array_map_1d<const TF>& sfc_alb,   // (ncol)
+            const Array_map_1d<const int>& sfc_type, // (ncol)
             const TF mu0,
             const TF azi,
             const TF inc_dir,

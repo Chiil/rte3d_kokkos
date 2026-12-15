@@ -65,9 +65,10 @@ namespace
             const Array_map_1d<const TF>& lump_dn,
             const Array_map_1d<const TF>& lump_up,
             const Array_2d<TF>& emission,
-            const Array_1d<TF>& lump_frac_dn)
+            const Array_1d<TF>& lump_frac_dn,
+            const int c0,
+            const int ncol)
     {
-        const int ncol = grid.ncol();
         const int nz = grid.nz;
         const bool clouds = tau_cld.size() > 0;
         const bool cld_scatters = clouds && ssa_cld.size() > 0;
@@ -75,8 +76,8 @@ namespace
         parallel_for_1d("rt_lw_emission_boundaries", 0, ncol,
             KOKKOS_LAMBDA(const int icol)
             {
-                emission(0, icol) = TF(M_PI)*sfc_emis(icol)*sfc_source(icol);
-                emission(nz + 1, icol) = inc_dif;
+                emission(0, c0 + icol) = TF(M_PI)*sfc_emis(icol)*sfc_source(icol);
+                emission(nz + 1, c0 + icol) = inc_dif;
             });
 
         // Every cell but the top one, whose lumped layers need a loop of their own.
@@ -84,7 +85,7 @@ namespace
             KOKKOS_LAMBDA(const int k, const int icol)
             {
                 const int ilay = layer_of(k, nlay, top_at_1);
-                emission(k + 1, icol) = TF(4.*M_PI)
+                emission(k + 1, c0 + icol) = TF(4.*M_PI)
                         *tau_abs(tau_gas, ssa_gas, tau_cld, ssa_cld, clouds, cld_scatters, ilay, icol)
                         *lay_source(ilay, icol);
             });
@@ -121,7 +122,7 @@ namespace
 
                 if (!split)
                 {
-                    emission(ktod + 1, icol) = TF(4.*M_PI)*power;
+                    emission(ktod + 1, c0 + icol) = TF(4.*M_PI)*power;
                     return;
                 }
 
@@ -133,8 +134,8 @@ namespace
                 const TF p_up = gain*lump_up(icol);
                 const TF p = p_dn + p_up;
 
-                emission(ktod + 1, icol) = p;
-                lump_frac_dn(icol) = p > TF(0.) ? p_dn/p : TF(0.5);
+                emission(ktod + 1, c0 + icol) = p;
+                lump_frac_dn(c0 + icol) = p > TF(0.) ? p_dn/p : TF(0.5);
             });
     }
 
@@ -279,9 +280,11 @@ void Raytracer_lw::add_plane_parallel(
         const int nlay,
         const Array_map_2d<const TF>& flux_up,
         const Array_map_2d<const TF>& flux_dn,
-        const Fluxes_lw& fluxes)
+        const Fluxes_lw& fluxes,
+        const int c0,
+        const int ncol_blk)
 {
-    const int ncol = grid.ncol();
+    const int ncol = ncol_blk < 0 ? grid.ncol() : ncol_blk;
     const int nz = grid.nz;
     const auto z_lev = grid.z_lev_d;
 
@@ -308,12 +311,12 @@ void Raytracer_lw::add_plane_parallel(
     parallel_for_1d("rt_lw_plane_parallel_2d", 0, ncol,
         KOKKOS_LAMBDA(const int icol)
         {
-            f_sfc_dn(icol) += flux_dn(lev_sfc, icol);
-            f_sfc_up(icol) += flux_up(lev_sfc, icol);
-            f_toa_dn(icol) += flux_dn(lev_toa, icol);
-            f_toa_up(icol) += flux_up(lev_toa, icol);
-            f_tod_dn(icol) += flux_dn(lev_dom, icol);
-            f_tod_up(icol) += flux_up(lev_dom, icol);
+            f_sfc_dn(c0 + icol) += flux_dn(lev_sfc, icol);
+            f_sfc_up(c0 + icol) += flux_up(lev_sfc, icol);
+            f_toa_dn(c0 + icol) += flux_dn(lev_toa, icol);
+            f_toa_up(c0 + icol) += flux_up(lev_toa, icol);
+            f_tod_dn(c0 + icol) += flux_dn(lev_dom, icol);
+            f_tod_up(c0 + icol) += flux_up(lev_dom, icol);
         });
 
     // What a cell absorbs is what the net downward flux loses across it, which is the
@@ -329,7 +332,7 @@ void Raytracer_lw::add_plane_parallel(
             const TF net_lo = flux_dn(lo, icol) - flux_up(lo, icol);
             const TF net_hi = flux_dn(hi, icol) - flux_up(hi, icol);
 
-            f_net(kc, icol) += (net_hi - net_lo)/(z_lev(kc + 1) - z_lev(kc));
+            f_net(kc, c0 + icol) += (net_hi - net_lo)/(z_lev(kc + 1) - z_lev(kc));
         });
 }
 
@@ -356,27 +359,72 @@ void Raytracer_lw::trace_rays(
         const unsigned int seed)
 {
     const int nlay = static_cast<int>(tau_gas.extent(0));
-    const int ncol = grid.ncol();
-    const int nslot = (grid.nz + 2)*ncol;
+
+    bundle(grid, top_at_1, nlay, tau_gas, ssa_gas, tau_cld, ssa_cld, asy_cld,
+           lay_source, sfc_source, sfc_emis, inc_dif, lump_dn, lump_up, scratch);
+
+    trace_bundled(grid, top_at_1, nlay, independent_column, photons_per_pixel, igpt,
+                  sfc_emis, lump_dn.size() > 0, fluxes, scratch, seed);
+}
+
+
+void Raytracer_lw::bundle(
+        const Grid& grid,
+        const bool top_at_1,
+        const int nlay,
+        const Array_map_2d<const TF>& tau_gas,
+        const Array_map_2d<const TF>& ssa_gas,
+        const Array_map_2d<const TF>& tau_cld,
+        const Array_map_2d<const TF>& ssa_cld,
+        const Array_map_2d<const TF>& asy_cld,
+        const Array_map_2d<const TF>& lay_source,
+        const Array_map_1d<const TF>& sfc_source,
+        const Array_map_1d<const TF>& sfc_emis,
+        const TF inc_dif,
+        const Array_map_1d<const TF>& lump_dn,
+        const Array_map_1d<const TF>& lump_up,
+        const Scratch& scratch,
+        const int c0,
+        const int ncol_blk)
+{
+    const int ncol = ncol_blk < 0 ? grid.ncol() : ncol_blk;
 
     Raytracer::bundle_optics(grid, top_at_1, nlay, tau_gas, ssa_gas,
-                             tau_cld, ssa_cld, asy_cld, scratch.optics);
+                             tau_cld, ssa_cld, asy_cld, scratch.optics, c0, ncol);
     Raytracer::bundle_optics_tod(grid, top_at_1, nlay, tau_gas, ssa_gas,
-                                 tau_cld, ssa_cld, asy_cld, scratch.optics);
+                                 tau_cld, ssa_cld, asy_cld, scratch.optics, c0, ncol);
+
+    if (lump_dn.size() > 0 && !(nlay > grid.nz))
+        throw std::invalid_argument(
+                "lump_dn and lump_up are for a lumped top cell, and nothing was lumped");
+
+    bundle_emission(grid, top_at_1, nlay, tau_gas, ssa_gas, tau_cld, ssa_cld,
+                    lay_source, sfc_source, sfc_emis, inc_dif, lump_dn, lump_up,
+                    scratch.emission, scratch.lump_frac_dn, c0, ncol);
+}
+
+
+void Raytracer_lw::trace_bundled(
+        const Grid& grid,
+        const bool top_at_1,
+        const int nlay,
+        const bool independent_column,
+        const int photons_per_pixel,
+        const int igpt,
+        const Array_map_1d<const TF>& sfc_emis,
+        const bool split,
+        const Fluxes_lw& fluxes,
+        const Scratch& scratch,
+        const unsigned int seed)
+{
+    const int ncol = grid.ncol();
+    const int nslot = (grid.nz + 2)*ncol;
 
     const auto optics = Array_map_2d<const Optics_cell>(scratch.optics.data(), grid.nz, ncol);
 
     Raytracer::create_knull_grid(grid, optics, scratch.k_null);
 
     const bool lumped = nlay > grid.nz;
-
-    if (lump_dn.size() > 0 && !lumped)
-        throw std::invalid_argument(
-                "lump_dn and lump_up are for a lumped top cell, and nothing was lumped");
-
-    bundle_emission(grid, top_at_1, nlay, tau_gas, ssa_gas, tau_cld, ssa_cld,
-                    lay_source, sfc_source, sfc_emis, inc_dif, lump_dn, lump_up,
-                    scratch.emission, scratch.lump_frac_dn);
 
     // The running total of the emitted power, which is what a launch samples. In
     // double whatever TF is, and its last element is the total, so nothing about the
@@ -406,7 +454,7 @@ void Raytracer_lw::trace_rays(
     scene.k_null = Array_map_3d<const TF>(
             scratch.k_null.data(), grid.kn_z, grid.kn_y, grid.kn_x);
     scene.sfc_emis = sfc_emis;
-    if (lump_dn.size() > 0)
+    if (split)
         scene.lump_frac_dn = Array_map_1d<const TF>(scratch.lump_frac_dn.data(), ncol);
 
     scene.cdf = Array_map_1d<const double>(scratch.cdf.data(), nslot);

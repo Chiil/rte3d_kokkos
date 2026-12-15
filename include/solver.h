@@ -46,20 +46,23 @@ namespace Solver
         Array_map_2d<const TF> g;     // (nlay, ncol), may be empty
     };
 
-    // The clouds as a caller has them: water paths and particle sizes, with room for
-    // the optical properties of one band. The solves compute each band's as they come
-    // to it, with cloud_band, so the clouds never cost more than three (nlay, ncol)
-    // arrays whatever the number of bands. A null optics means no clouds.
+    // The clouds as a caller has them: water paths and particle sizes. The solves
+    // compute each band's optical properties as they come to it, with cloud_band, into
+    // tau, ssa and g, which they allocate for the columns they have in hand: so the
+    // clouds never cost more than three arrays of those whatever the number of bands.
+    // A null optics means no clouds.
     struct Cloud_input
     {
         const Cloud_optics* optics = nullptr;
         Array_2d<const TF> clwp, ciwp, reliq, dgice;   // (nlay, ncol)
         Array_3d<TF> tau, ssa, g;   // (1, nlay, ncol); ssa and g only for two_stream
+        bool two_stream = false;
         bool delta_scale = false;
     };
 
     // Without two_stream the clouds only absorb, which is what a no-scattering
-    // longwave solve takes, and delta_scale is ignored.
+    // longwave solve takes, and delta_scale is ignored. The band arrays are left for
+    // the solve to allocate.
     Cloud_input make_clouds(
             const Cloud_optics* optics,
             const Array_2d<const TF>& clwp,
@@ -70,15 +73,16 @@ namespace Solver
             const bool delta_scale);
 
     // The cloud optical properties of band ibnd, delta-scaled when asked, computed
-    // into c's one-band arrays: they hold until the next call. Empty when there are
-    // no clouds.
+    // into c's one-band arrays, which must be allocated: they hold until the next
+    // call. Empty when there are no clouds.
     Cloud_band cloud_band(const Cloud_input& c, const int ibnd);
 
     // Everything a per-g-point solve needs that does not depend on the g-point, plus
     // the one g-point's working set that every iteration reuses. Built by prepare().
     struct Solve_state
     {
-        Col_gas col_gas;        // (ngas+1, nlay, ncol), constant gases not stored
+        Col_gas col_gas;        // (ngas+1, nlay, ncol), formed where read
+        Array_2d<TF> dry;       // (nlay, ncol), col_gas's dry air when the caller gives none
         Interp_state interp;
         int sfc_lay = 0;        // 0-based layer adjacent to the surface
 
@@ -201,6 +205,13 @@ namespace Solver
 
     // The whole spectrum: prepare, then loop the above and accumulate.
     //
+    // n_col_block solves the columns that many at a time, so that the working set --
+    // the gas optics, the clouds, the transport scratch and the per-g-point fluxes --
+    // is that many columns wide rather than ncol. The inputs and the fluxes stay
+    // whole; each block is gathered from them and its fluxes put back. The answer is
+    // the same bit for bit, since every column is solved exactly as before. 0, or
+    // anything from ncol up, is one block of every column, without any gathering.
+    //
     // The boundary conditions -- sfc_emis, inc_flux, sfc_alb_* and inc_flux_* -- are
     // (ngpt, ncol), or have either extent 1 to be the same along that dimension:
     // (1, ncol) is one value per column for every g-point, (ngpt, 1) one per g-point
@@ -217,20 +228,22 @@ namespace Solver
             const Array_2d<const TF>& inc_flux,    // (ngpt|1, ncol|1), may be empty
             const Cloud_input& clouds,
             const bool scattering,                 // solve with scattering, not by quadrature
-            const Fluxes_out& fluxes);
+            const Fluxes_out& fluxes,
+            const int n_col_block = 0);
 
     void solve_sw(
             const Kdist_gas& k,
             const Gas_concs& gas_concs,
             const Atmosphere& atm,
             const bool top_at_1,
-            const Array_2d<const TF>& mu0,             // (nlay, ncol)
+            const Array_2d<const TF>& mu0,             // (nlay|1, ncol|1)
             const Array_2d<const TF>& sfc_alb_dir,     // (ngpt|1, ncol|1)
             const Array_2d<const TF>& sfc_alb_dif,     // (ngpt|1, ncol|1)
             const Array_2d<const TF>& inc_flux_dir,    // (ngpt|1, ncol|1)
             const Array_2d<const TF>& inc_flux_dif,    // (ngpt|1, ncol|1), may be empty
             const Cloud_input& clouds,
-            const Fluxes_out& fluxes);
+            const Fluxes_out& fluxes,
+            const int n_col_block = 0);
 
     // The whole shortwave spectrum through the Monte Carlo ray tracer instead of the
     // two-stream solver. Same gas optics and the same cloud properties; only the
@@ -260,7 +273,8 @@ namespace Solver
             const Array_1d<const int>& sfc_type,      // (ncol), see Raytracer::trace_rays
             const Cloud_input& clouds,
             const Raytracer::Fluxes_rt& fluxes,
-            const unsigned int seed = 0);         // photon paths, see Raytracer::trace_rays
+            const unsigned int seed = 0,          // photon paths, see Raytracer::trace_rays
+            const int n_col_block = 0);           // as for solve_lw
 
     // The whole longwave spectrum through the Monte Carlo ray tracer instead of the
     // no-scattering solver, as solve_sw_rt is for the shortwave.
@@ -289,6 +303,12 @@ namespace Solver
     //
     // The fallback solve follows the caller's own scattering switch, so it is the same
     // solver a plane-parallel run of the case would have used.
+    //
+    // With n_col_block both ray tracers build each g-point's scene a block of columns
+    // at a time: the tracer needs the whole box at once, but only its bundled optics,
+    // emission and counts, not the gas optics and clouds they are made from. Those
+    // are then recomputed per block for every g-point, and the longwave first finds
+    // min_mfp_grid_ratio's largest extinction per g-point in a sweep of its own.
     int solve_lw_rt(
             const Kdist_gas& k,
             const Gas_concs& gas_concs,
@@ -304,7 +324,8 @@ namespace Solver
             const Cloud_input& clouds,
             const bool scattering,
             const Raytracer_lw::Fluxes_lw& fluxes,
-            const unsigned int seed = 0);         // photon paths, see Raytracer::trace_rays
+            const unsigned int seed = 0,          // photon paths, see Raytracer::trace_rays
+            const int n_col_block = 0);           // as for solve_lw
 
     void init_python_bindings(py::module_& m);
 }

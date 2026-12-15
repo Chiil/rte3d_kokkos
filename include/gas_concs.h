@@ -24,6 +24,12 @@ class Gas_concs
         void set_vmr(const std::string& name, const Array_1d<const TF>& vmr);  // (nlay)
         void set_vmr(const std::string& name, const Array_2d<const TF>& vmr);  // (nlay, ncol)
 
+        // A full field without a copy: the caller's array is used as it stands, so the
+        // caller keeps it alive and unchanged for as long as a solve may read it. A host
+        // model with its water vapour already on the device saves an (nlay, ncol) array
+        // per gas this way.
+        void set_vmr_view(const std::string& name, const Array_2d<const TF>& vmr);  // (nlay, ncol)
+
         bool contains(const std::string& name) const;
 
         // Sorted, lower-case.
@@ -56,7 +62,7 @@ class Gas_concs
             Kind kind = Kind::Scalar;
             TF value = TF(0.);
             Array_1d<TF> profile;
-            Array_2d<TF> field;
+            Array_2d<const TF> field;
         };
 
         std::map<std::string, Entry> gases;

@@ -126,7 +126,8 @@ void Solver::init_python_bindings(py::module_& m)
            const bool delta_cloud,
            const std::optional<Numpy::In<TF>>& col_dry,
            const bool scattering,
-           const bool byband, const bool jacobian) -> py::dict
+           const bool byband, const bool jacobian,
+           const int n_col_block) -> py::dict
         {
             Runtime::get();
 
@@ -159,7 +160,7 @@ void Solver::init_python_bindings(py::module_& m)
                 Solver::solve_lw(
                         k, gas_concs, atm, top_at_1,
                         secants_d, weights_d, sfc_emis_d, inc_flux_d,
-                        clouds, scattering, fluxes);
+                        clouds, scattering, fluxes, n_col_block);
             });
 
             py::dict out = fluxes_dict(fluxes);
@@ -175,6 +176,7 @@ void Solver::init_python_bindings(py::module_& m)
         py::arg("delta_cloud") = true,
         py::arg("col_dry") = py::none(), py::arg("scattering") = false,
         py::arg("byband") = false, py::arg("jacobian") = false,
+        py::arg("n_col_block") = 0,
         "Longwave gas optics, clouds and transport, one g-point at a time. Nothing "
         "allocated here carries a g-point dimension. secants is (nmus, ncol) and "
         "sfc_emis (ngpt, ncol), either extent of which may be 1 to broadcast. "
@@ -184,7 +186,8 @@ void Solver::init_python_bindings(py::module_& m)
         "flux_dn_byband when byband, flux_up_jac when jacobian, and solve_time. "
         "scattering solves with the two-stream solver instead of the quadrature, "
         "and the clouds then scatter too, delta-scaled if delta_cloud; it has no "
-        "Jacobian. "
+        "Jacobian. n_col_block solves that many columns at a time, which bounds the "
+        "working memory and leaves the answer bit for bit the same; 0 is all at once. "
         "solve_time is the device time of the clouds, gas optics and transport, in "
         "seconds, without the copies to and from numpy.");
 
@@ -200,7 +203,8 @@ void Solver::init_python_bindings(py::module_& m)
            const std::optional<Numpy::In<TF>>& reliq, const std::optional<Numpy::In<TF>>& dgice,
            const bool delta_cloud,
            const std::optional<Numpy::In<TF>>& col_dry,
-           const bool byband) -> py::dict
+           const bool byband,
+           const int n_col_block) -> py::dict
         {
             Runtime::get();
 
@@ -231,7 +235,7 @@ void Solver::init_python_bindings(py::module_& m)
                 Solver::solve_sw(
                         k, gas_concs, atm, top_at_1,
                         mu0_d, sfc_alb_dir_d, sfc_alb_dif_d, inc_flux_dir_d, inc_flux_dif_d,
-                        clouds, fluxes);
+                        clouds, fluxes, n_col_block);
             });
 
             py::dict out = fluxes_dict(fluxes);
@@ -248,6 +252,7 @@ void Solver::init_python_bindings(py::module_& m)
         py::arg("delta_cloud") = true,
         py::arg("col_dry") = py::none(),
         py::arg("byband") = false,
+        py::arg("n_col_block") = 0,
         "Shortwave gas optics, clouds and transport, one g-point at a time. mu0 is "
         "(nlay, ncol); the boundary conditions are (ngpt, ncol), either extent of "
         "which may be 1 to broadcast. Clouds come from clwp, ciwp, reliq and dgice "
@@ -275,7 +280,8 @@ void Solver::init_python_bindings(py::module_& m)
            const std::optional<Numpy::In<TF>>& col_dry,
            const bool scattering,
            const int kn_x, const int kn_y, const int kn_z,
-           const unsigned int seed) -> py::dict
+           const unsigned int seed,
+           const int n_col_block) -> py::dict
         {
             Runtime::get();
 
@@ -317,7 +323,7 @@ void Solver::init_python_bindings(py::module_& m)
                         photons_per_pixel, independent_column,
                         sfc_emis_d, secants_d, weights_d,
                         min_mfp_grid_ratio, clouds, scattering,
-                        fluxes, seed);
+                        fluxes, seed, n_col_block);
             });
 
             py::dict out;
@@ -352,6 +358,7 @@ void Solver::init_python_bindings(py::module_& m)
         py::arg("scattering") = false,
         py::arg("kn_x") = 0, py::arg("kn_y") = 0, py::arg("kn_z") = 0,
         py::arg("seed") = 0,
+        py::arg("n_col_block") = 0,
         "seed picks the photon paths; pass a new one for every call on the same scene, or the Monte Carlo noise repeats. "
         "Longwave gas optics, Planck sources, clouds and the Monte Carlo ray tracer, "
         "one g-point at a time. The columns are the tracer's horizontal grid, "
@@ -386,7 +393,8 @@ void Solver::init_python_bindings(py::module_& m)
            const std::optional<Numpy::In<TF>>& col_dry,
            const int kn_x, const int kn_y, const int kn_z,
            const unsigned int seed,
-           const std::optional<Numpy::In<int>>& sfc_type) -> py::dict
+           const std::optional<Numpy::In<int>>& sfc_type,
+           const int n_col_block) -> py::dict
         {
             Runtime::get();
 
@@ -423,7 +431,8 @@ void Solver::init_python_bindings(py::module_& m)
                 Solver::solve_sw_rt(
                         k, gas_concs, atm, top_at_1, grid,
                         photons_per_pixel, independent_column, mu0, azi,
-                        toa_src_h, sfc_alb_dir_d, sfc_type_d, clouds, fluxes, seed);
+                        toa_src_h, sfc_alb_dir_d, sfc_type_d, clouds, fluxes, seed,
+                        n_col_block);
             });
 
             py::dict out;
@@ -455,6 +464,7 @@ void Solver::init_python_bindings(py::module_& m)
         py::arg("kn_x") = 0, py::arg("kn_y") = 0, py::arg("kn_z") = 0,
         py::arg("seed") = 0,
         py::arg("sfc_type") = py::none(),
+        py::arg("n_col_block") = 0,
         "seed picks the photon paths; pass a new one for every call on the same scene, or the Monte Carlo noise repeats. "
         "Shortwave gas optics, clouds and the Monte Carlo ray tracer, one g-point at a "
         "time. The columns are the tracer's horizontal grid, ncol = nx*ny with the "
