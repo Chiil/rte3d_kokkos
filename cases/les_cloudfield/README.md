@@ -72,3 +72,19 @@ misspells the key and the built-in default applies instead of what it says.
 
 For how long it takes and how it compares against `rte-rrtmgp-cpp`'s own fluxes for
 this field, see [`RESULTS.md`](../RESULTS.md#les_cloudfield).
+
+## The backward tracers
+
+[`les_cloudfield_backward.toml`](les_cloudfield_backward.toml) takes pictures of the
+same field instead, with the camera of the reference's `test.ini`: 512 x 512 pixels from
+2500 m over the domain's corner, looking north-west and 55 degrees down across the
+clouds. It reads the same input and writes its own output:
+
+```bash
+python cases/run_case.py cases/les_cloudfield/les_cloudfield_backward   # -> les_cloudfield_backward_output.nc
+```
+
+The output holds `sw_radiance` and `lw_radiance`, radiance images in W/m2/sr, and
+`xyz`, the true colour as CIE X, Y and Z, on the camera's own `(cam_y, cam_x)` pixels.
+To compare with the reference's backward run, give it this case's sun and turn off its
+`lu_albedo`, as the settings explain.

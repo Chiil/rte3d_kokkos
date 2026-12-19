@@ -358,7 +358,11 @@ def test_run_case_takes_camera_images(rte3d, tmp_path, monkeypatch):
     camera's own pixels, and camera-xyz = true the shortwave's X, Y and Z. The longwave
     image is checked against the plane-parallel solve of the same run: pi times the
     radiance straight down is within a few tens of percent of the outgoing flux, which
-    is that radiance's angular mean."""
+    is that radiance's angular mean.
+
+    The settings sit in a _backward file beside the case, reading the case's own input
+    through [files] input, as les_cloudfield_backward.toml does, and the output takes
+    the settings file's name."""
     import sys
 
     import xarray as xr
@@ -368,7 +372,10 @@ def test_run_case_takes_camera_images(rte3d, tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     make_input.make_input('camcase_input.nc', nx=NX, ny=NY, nlay=NLAY)
 
-    (tmp_path/'camcase.toml').write_text(
+    (tmp_path/'camcase_backward.toml').write_text(
+        '[files]\n'
+        'input = "camcase_input.nc"\n'
+        '\n'
         '[shortwave]\n'
         'plane-parallel = false\n'
         'camera = true\n'
@@ -386,10 +393,11 @@ def test_run_case_takes_camera_images(rte3d, tmp_path, monkeypatch):
         'photons-per-pixel = 16\n'
         'n-sub = 2\n')
 
-    monkeypatch.setattr(sys, 'argv', ['run_case.py', 'camcase'])
+    monkeypatch.setattr(sys, 'argv', ['run_case.py', 'camcase_backward'])
     assert run_case.main() == 0
 
-    out = xr.open_dataset(tmp_path/'camcase_output.nc')
+    assert not (tmp_path/'camcase_output.nc').exists()
+    out = xr.open_dataset(tmp_path/'camcase_backward_output.nc')
 
     for band in ('lw', 'sw'):
         image = out[f'{band}_radiance']
@@ -403,6 +411,35 @@ def test_run_case_takes_camera_images(rte3d, tmp_path, monkeypatch):
 
     olr = float(out['lw_flux_up'][-1].mean())
     assert np.pi*float(out['lw_radiance'].mean()) == pytest.approx(olr, rel=0.3)
+
+
+def test_the_les_backward_case_shares_the_flux_case(rte3d):
+    """les_cloudfield_backward.toml reads les_cloudfield's input and solves its scene:
+    the same switches and coefficient files, with only the transport changed."""
+    import os
+
+    _, run_case = case_scripts()
+
+    case = os.path.join(os.path.dirname(__file__), '..', 'cases', 'les_cloudfield',
+                        'les_cloudfield')
+    switches, files, _, longwave, _ = run_case.read_settings(case + '.toml')
+    bw_switches, bw_files, bw_sw, bw_lw, camera = run_case.read_settings(
+        case + '_backward.toml')
+
+    assert os.path.normpath(run_case.input_path(case + '_backward', bw_files)) \
+        == os.path.normpath(case + '_input.nc')
+    assert run_case.input_path(case, files) == case + '_input.nc'
+
+    assert {k: v for k, v in bw_files.items() if k != 'input'} \
+        == {k: v for k, v in files.items() if k != 'input'}
+    for key in ('longwave', 'shortwave', 'cloud_optics', 'delta_cloud'):
+        assert bw_switches[key] == switches[key]
+    assert bw_lw['scattering'] == longwave['scattering']
+
+    assert bw_sw['camera'] and bw_sw['camera_xyz'] and bw_lw['camera']
+    assert not (bw_sw['plane_parallel'] or bw_sw['raytracing']
+                or bw_lw['plane_parallel'] or bw_lw['raytracing'])
+    assert (camera['type'], camera['nx'], camera['ny']) == ('rectangular', 512, 512)
 
 
 @requires_data

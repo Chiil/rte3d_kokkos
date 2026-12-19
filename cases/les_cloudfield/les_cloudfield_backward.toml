@@ -1,0 +1,68 @@
+# The backward tracers on the les_cloudfield case: radiance images of the RICO cumulus
+# field from a camera, in place of its fluxes. The atmosphere, clouds and
+# k-distributions are those of les_cloudfield.toml, read from the same input file;
+# only the transport differs. Images go to les_cloudfield_backward_output.nc.
+
+[switches]
+longwave = true
+shortwave = true
+cloud-optics = true
+delta-cloud = false     # as in les_cloudfield.toml
+
+[files]
+# The flux case's input, beside this file.
+input = "les_cloudfield_input.nc"
+
+# The k-distributions of les_cloudfield.toml, and of the reference's test.ini: 112
+# shortwave and 128 longwave g-points.
+gas-sw = "rrtmgp-gas-sw-g112.nc"
+gas-lw = "rrtmgp-gas-lw-g128.nc"
+cloud-lw = "rrtmgp-clouds-lw-bnd.nc"
+cloud-sw = "rrtmgp-clouds-sw-bnd.nc"
+icergh = 0
+
+[shortwave]
+# The camera only: sw_radiance, the broadband image in W/m2/sr, and xyz, its true
+# colour as CIE X, Y and Z. They are the reference's broadband = true and
+# image = true in its [backward] section.
+plane-parallel = false
+raytracing = false
+camera = true
+camera-xyz = true
+
+[longwave]
+# lw_radiance, from the same camera. Every g-point is traced. The scene is the
+# flux case's, so the clouds scatter here as they do there, and the 132 layers above
+# the box are lumped into its top cell, which shows each direction what that air
+# sends that way.
+plane-parallel = false
+raytracing = false
+scattering = true
+camera = true
+
+[camera]
+# The camera of the reference's test.ini for this field: a rectangular camera at
+# 2500 m over the domain's corner, looking north-west (yaw 0 is east, 90 north) and
+# 55 degrees down across the cloud field, 512 x 512 pixels with a 50 degree field of
+# view, 16 rays per pixel per g-point. rte3d's yaw, pitch and roll are the
+# reference's, so the two point the same way. The domain is periodic, so the corner
+# is as good a place as any.
+#
+# To compare with the reference's backward run, set its sun to this case's own, as
+# les_cloudfield.toml explains for the fluxes: test.ini ships sza = 45 and azi = 135,
+# where the input file has sza = 30.0 and azi = 108.8975. Turn off its lu_albedo and
+# cloud_cam too, which rte3d does not have: with lu_albedo the surface takes a
+# spectral albedo from a land-use map instead of the input's sfc_alb_dir. Its
+# lw-scattering is false, where this case scatters, as les_cloudfield.toml does.
+type = "rectangular"
+nx = 512
+ny = 512
+position = [0.0, 0.0, 2500.0]
+yaw = 135.0
+pitch = 55.0
+roll = 0.0
+fov = 50.0
+photons-per-pixel = 16
+
+# Wavelength intervals per band for camera-xyz. The reference takes three.
+n-sub = 3

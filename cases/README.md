@@ -74,7 +74,9 @@ python cases/run_case.py mycase
 
 `CASE` names the case: settings come from `CASE.toml`, the atmosphere from
 `CASE_input.nc`, and the fluxes go to `CASE_output.nc`, folded back into the input's
-own `(lev, y, x)` layout.
+own `(lev, y, x)` layout. `input` in the `[files]` section names another atmosphere
+instead, relative to the settings file, so that several settings files can share one
+input and each write its own output.
 
 The case name is the only argument: every switch lives in `CASE.toml` and nowhere else,
 so a case is reproducible from the two files that carry its name.
@@ -120,6 +122,20 @@ The longwave tracer's fluxes:
 | `rt_lw_flux_tod_dn`, `rt_lw_flux_tod_up` | `(y, x)` | at the top of the resolved box, the bottom of the lumped cell |
 | `rt_lw_flux_toa_dn`, `rt_lw_flux_toa_up` | `(y, x)` | at the top of the atmosphere; the `tod` ones when the box resolves the whole column |
 | `rt_lw_flux_abs` | `(z, y, x)` | absorbed minus emitted flux per unit height, W/m3 |
+
+### Camera images
+
+The backward tracers look at the same scene from a camera instead of computing its
+fluxes. `camera = true` in either band, or `camera-xyz = true` in the shortwave, takes
+an image with the camera of the `[camera]` section, which [`example.toml`](example.toml)
+explains:
+
+| variable | dimensions | meaning |
+|---|---|---|
+| `sw_radiance`, `lw_radiance` | `(cam_y, cam_x)` | radiance summed over the band, W/m2/sr |
+| `xyz` | `(xyz, cam_y, cam_x)` | true colour, CIE X, Y and Z |
+
+Row 0 of an image is the bottom of the picture.
 
 ### Making an input file
 

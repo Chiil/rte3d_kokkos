@@ -112,3 +112,8 @@ cloud-sw = "rrtmgp-clouds-sw-bnd.nc"
 # Ice roughness type, 0-based. The reference defaults to the smoothest; the all-sky
 # example uses 1.
 icergh = 0
+
+# The atmosphere, relative to this file's folder. Empty reads CASE_input.nc; naming
+# another case's input lets several settings files share one atmosphere, each writing
+# its own CASE_output.nc.
+input = ""

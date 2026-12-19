@@ -51,7 +51,7 @@ CAMERA = dict(type='toa', nx=64, ny=64, position=[0.0, 0.0, 0.0],
 
 FILES = dict(gas_lw='rrtmgp-gas-lw-g256.nc', gas_sw='rrtmgp-gas-sw-g224.nc',
              cloud_lw='rrtmgp-clouds-lw-bnd.nc', cloud_sw='rrtmgp-clouds-sw-bnd.nc',
-             icergh=0)
+             icergh=0, input='')
 
 
 def read_settings(path):
@@ -77,6 +77,16 @@ def read_settings(path):
                 target[key] = value
 
     return switches, files, shortwave, longwave, camera
+
+
+def input_path(case, files):
+    """CASE_input.nc, unless [files] names another input, relative to CASE.toml's
+    folder: several settings files can then share one atmosphere, each writing its
+    own CASE_output.nc."""
+    if not files['input']:
+        return f'{case}_input.nc'
+
+    return os.path.join(os.path.dirname(case), files['input'])
 
 
 def coefficients(name, files):
@@ -269,7 +279,7 @@ def main():
                                      or longwave['raytracing'] or longwave['camera']):
         raise SystemExit('The longwave is on but neither solver is.')
 
-    atm = read_case(f'{args.case}_input.nc')
+    atm = read_case(input_path(args.case, files))
     print(f'{atm["ncol"]} columns, {atm["nlay"]} layers, '
           f'{"top" if atm["top_at_1"] else "surface"} at index 0')
 
