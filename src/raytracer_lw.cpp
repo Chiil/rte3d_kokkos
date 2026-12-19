@@ -17,27 +17,7 @@ namespace
     using Raytracer_lw::Vector;
     using Raytracer::from_count;
     using Raytracer::layer_of;
-
-
-    // The absorption optical depth of one layer, gas and cloud together. What a layer
-    // emits is proportional to it: an isotropic emitter of absorption optical depth
-    // tau_abs at Planck source B radiates 4*pi*tau_abs*B per unit area over the whole
-    // sphere.
-    KOKKOS_INLINE_FUNCTION
-    TF tau_abs(
-            const Array_map_2d<const TF>& tau_gas, const Array_map_2d<const TF>& ssa_gas,
-            const Array_map_2d<const TF>& tau_cld, const Array_map_2d<const TF>& ssa_cld,
-            const bool clouds, const bool cld_scatters, const int ilay, const int icol)
-    {
-        // An empty ssa_gas is a gas that does not scatter.
-        const TF ssa = ssa_gas.size() > 0 ? ssa_gas(ilay, icol) : TF(0.);
-        const TF gas = tau_gas(ilay, icol)*(TF(1.) - ssa);
-        const TF cld = !clouds ? TF(0.)
-                : (cld_scatters ? tau_cld(ilay, icol)*(TF(1.) - ssa_cld(ilay, icol))
-                                : tau_cld(ilay, icol));
-
-        return gas + cld;
-    }
+    using Rt_common::tau_abs;
 
 
     // The emitted power of every source, in the slot order the walk expects: row 0 the

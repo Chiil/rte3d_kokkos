@@ -1,0 +1,171 @@
+#include <array>
+#include <optional>
+#include <string>
+
+#include <pybind11/stl.h>
+
+#include "raytracer_bw.h"
+#include "runtime.h"
+
+
+namespace
+{
+    using Raytracer_bw::Camera;
+
+    Array_2d<TF> optional_2d(const std::optional<Numpy::In<TF>>& a, const std::string& name)
+    {
+        if (!a.has_value())
+            return Array_2d<TF>();
+
+        return Numpy::to_device_2d<TF>(*a, name);
+    }
+
+    Array_1d<TF> optional_1d(const std::optional<Numpy::In<TF>>& a, const std::string& name)
+    {
+        if (!a.has_value())
+            return Array_1d<TF>();
+
+        return Numpy::to_device_1d<TF>(*a, name);
+    }
+
+    Array_map_2d<const TF> as_const_2d(const Array_2d<TF>& v)
+    {
+        return Array_map_2d<const TF>(v.data(), v.extent(0), v.extent(1));
+    }
+
+    Array_map_1d<const TF> as_const_1d(const Array_1d<TF>& v)
+    {
+        return Array_map_1d<const TF>(v.data(), v.extent(0));
+    }
+
+    int camera_type(const std::string& name)
+    {
+        if (name == "fisheye")
+            return Raytracer_bw::Fisheye;
+        if (name == "rectangular")
+            return Raytracer_bw::Rectangular;
+        if (name == "toa")
+            return Raytracer_bw::Top_of_atmosphere;
+
+        throw std::invalid_argument(
+                "Unknown camera type '" + name + "': fisheye, rectangular or toa");
+    }
+}
+
+
+void Raytracer_bw::init_python_bindings(py::module_& m)
+{
+    py::class_<Camera>(m, "Camera",
+            "A camera for the backward ray tracers. type is 'fisheye', 'rectangular' or "
+            "'toa'; the image is (ny, nx). position is (x, y, z) in metres from the box's "
+            "origin, unused by 'toa'. yaw, pitch and roll in degrees turn the view axis "
+            "from +x: yaw about the vertical, pitch down from the horizontal (90 is "
+            "straight down), roll about the view axis. fov in degrees: out to the edge "
+            "of a fisheye's circle twice over, or across a rectangular camera's wider "
+            "side.")
+        .def(py::init(
+            [](const std::string& type, const int nx, const int ny,
+               const std::array<TF, 3>& position,
+               const TF yaw, const TF pitch, const TF roll, const TF fov)
+            {
+                return Camera::make(
+                        camera_type(type), nx, ny,
+                        Vector<TF>{position[0], position[1], position[2]},
+                        yaw, pitch, roll, fov);
+            }),
+            py::arg("type"), py::arg("nx"), py::arg("ny"),
+            py::arg("position") = std::array<TF, 3>{TF(0.), TF(0.), TF(0.)},
+            py::arg("yaw") = TF(0.), py::arg("pitch") = TF(90.), py::arg("roll") = TF(0.),
+            py::arg("fov") = TF(0.))
+        .def_readonly("nx", &Camera::nx)
+        .def_readonly("ny", &Camera::ny)
+        .def_property_readonly("view_axis",
+            [](const Camera& c)
+            {
+                return std::array<TF, 3>{c.mx.x, c.my.x, c.mz.x};
+            });
+
+    m.def("trace_rays_bw_lw",
+        [](const Numpy::In<TF>& tau_gas, const Numpy::In<TF>& ssa_gas,
+           const Numpy::In<TF>& lay_source, const Numpy::In<TF>& sfc_source,
+           const Numpy::In<TF>& sfc_emis,
+           const int nx, const int ny, const int nz,
+           const TF dx, const TF dy, const Numpy::In<TF>& z_lev,
+           const Camera& camera,
+           const int photons_per_pixel,
+           const std::optional<Numpy::In<TF>>& tau_cld,
+           const std::optional<Numpy::In<TF>>& ssa_cld,
+           const std::optional<Numpy::In<TF>>& asy_cld,
+           const TF inc_dif,
+           const std::optional<Numpy::In<TF>>& lump_dn,
+           const std::optional<Numpy::In<TF>>& lump_up,
+           const bool top_at_1,
+           const int kn_x, const int kn_y, const int kn_z,
+           const unsigned int seed) -> py::object
+        {
+            Runtime::get();
+
+            const Grid grid = Grid::make(
+                    nx, ny, nz, dx, dy, Numpy::to_vector<TF>(z_lev, "z_lev"),
+                    kn_x, kn_y, kn_z);
+
+            auto tau_gas_d = Numpy::to_device_2d<TF>(tau_gas, "tau_gas");
+            auto ssa_gas_d = Numpy::to_device_2d<TF>(ssa_gas, "ssa_gas");
+            auto lay_source_d = Numpy::to_device_2d<TF>(lay_source, "lay_source");
+            auto sfc_source_d = Numpy::to_device_1d<TF>(sfc_source, "sfc_source");
+            auto sfc_emis_d = Numpy::to_device_1d<TF>(sfc_emis, "sfc_emis");
+            auto tau_cld_d = optional_2d(tau_cld, "tau_cld");
+            auto ssa_cld_d = optional_2d(ssa_cld, "ssa_cld");
+            auto asy_cld_d = optional_2d(asy_cld, "asy_cld");
+            auto lump_dn_d = optional_1d(lump_dn, "lump_dn");
+            auto lump_up_d = optional_1d(lump_up, "lump_up");
+
+            const int nlay = static_cast<int>(tau_gas_d.extent(0));
+            const int ncol = static_cast<int>(tau_gas_d.extent(1));
+
+            if (ncol != grid.ncol())
+                throw std::invalid_argument("tau_gas has " + std::to_string(ncol)
+                        + " columns where the grid has " + std::to_string(grid.ncol()));
+            if (nz > nlay)
+                throw std::invalid_argument("The ray-tracing grid is deeper than the atmosphere");
+            if (lump_dn.has_value() != lump_up.has_value())
+                throw std::invalid_argument("Give both lump_dn and lump_up, or neither");
+            if (lump_dn.has_value()
+                    && (lump_dn_d.extent(0) != std::size_t(ncol)
+                        || lump_up_d.extent(0) != std::size_t(ncol)))
+                throw std::invalid_argument("lump_dn and lump_up are (ncol)");
+
+            Array_2d<TF> radiance("rt_bw_radiance", camera.ny, camera.nx);
+            const auto scratch = Scratch::make(grid);
+
+            trace_rays_lw(
+                    grid, top_at_1, camera, photons_per_pixel, 0,
+                    as_const_2d(tau_gas_d), as_const_2d(ssa_gas_d),
+                    as_const_2d(tau_cld_d), as_const_2d(ssa_cld_d), as_const_2d(asy_cld_d),
+                    as_const_2d(lay_source_d),
+                    as_const_1d(sfc_source_d), as_const_1d(sfc_emis_d),
+                    inc_dif,
+                    as_const_1d(lump_dn_d), as_const_1d(lump_up_d),
+                    radiance, scratch, seed);
+            Kokkos::fence();
+
+            return Numpy::from_device(radiance);
+        },
+        py::arg("tau_gas"), py::arg("ssa_gas"),
+        py::arg("lay_source"), py::arg("sfc_source"), py::arg("sfc_emis"),
+        py::arg("nx"), py::arg("ny"), py::arg("nz"),
+        py::arg("dx"), py::arg("dy"), py::arg("z_lev"),
+        py::arg("camera"),
+        py::arg("photons_per_pixel") = 256,
+        py::arg("tau_cld") = py::none(), py::arg("ssa_cld") = py::none(),
+        py::arg("asy_cld") = py::none(),
+        py::arg("inc_dif") = TF(0.),
+        py::arg("lump_dn") = py::none(), py::arg("lump_up") = py::none(),
+        py::arg("top_at_1") = false,
+        py::arg("kn_x") = 0, py::arg("kn_y") = 0, py::arg("kn_z") = 0,
+        py::arg("seed") = 0,
+        "Trace one longwave g-point backward from a camera into a three-dimensional "
+        "box. The inputs are those of trace_rays_lw: (nlay, ncol) optical properties "
+        "and Planck sources with ncol = nx*ny, layers from nz-1 upward lumped into the "
+        "top cell. Returns the radiance image, (camera.ny, camera.nx), in W/m2/sr.");
+}

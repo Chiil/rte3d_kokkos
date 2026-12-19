@@ -12,6 +12,7 @@
 #include "cloud_optics.h"
 #include "raytracer.h"
 #include "raytracer_lw.h"
+#include "raytracer_bw.h"
 
 
 PYBIND11_MODULE(rte3d_python, m)
@@ -30,4 +31,5 @@ PYBIND11_MODULE(rte3d_python, m)
     Clouds::init_python_bindings(m);
     Raytracer::init_python_bindings(m);
     Raytracer_lw::init_python_bindings(m);
+    Raytracer_bw::init_python_bindings(m);
 }

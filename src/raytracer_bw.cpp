@@ -1,0 +1,329 @@
+#include <cmath>
+#include <stdexcept>
+#include <string>
+
+#include "exp_int.h"
+#include "raytracer.h"
+#include "raytracer_bw.h"
+#include "raytracer_bw_kernels.h"
+#include "types.h"
+
+
+namespace
+{
+    using Raytracer_bw::Camera;
+    using Raytracer_bw::Grid;
+    using Raytracer_bw::Optics_cell;
+    using Raytracer_bw::Vector;
+    using Raytracer::layer_of;
+    using Rt_common::tau_abs;
+
+
+    Vector<TF> cross(const Vector<TF>& a, const Vector<TF>& b)
+    {
+        return Vector<TF>{a.y*b.z - a.z*b.y, a.z*b.x - a.x*b.z, a.x*b.y - a.y*b.x};
+    }
+
+    Vector<TF> scaled(const Vector<TF>& v, const TF s)
+    {
+        return Vector<TF>{s*v.x, s*v.y, s*v.z};
+    }
+
+    Vector<TF> normalized(const Vector<TF>& v)
+    {
+        return scaled(v, TF(1.)/std::sqrt(v.x*v.x + v.y*v.y + v.z*v.z));
+    }
+
+
+    // The box as the walks see it, from the grid and the scratch.
+    Rt_bw_kernels::Geometry make_geometry(const Grid& grid, const Raytracer_bw::Scratch& scratch)
+    {
+        Rt_bw_kernels::Geometry g;
+        g.optics = Array_map_2d<const Optics_cell>(scratch.optics.data(), grid.nz, grid.ncol());
+        g.k_null = Array_map_3d<const TF>(scratch.k_null.data(), grid.kn_z, grid.kn_y, grid.kn_x);
+
+        g.grid_cells = grid.cells();
+        g.grid_size = grid.size();
+        g.kn_grid = grid.kn_cells();
+        g.grid_d_inv = Vector<TF>{TF(1.)/grid.dx, TF(1.)/grid.dy};
+        g.kn_grid_d = Vector<TF>{g.grid_size.x/grid.kn_x, g.grid_size.y/grid.kn_y};
+        g.kn_grid_d_inv = Vector<TF>{TF(1.)/g.kn_grid_d.x, TF(1.)/g.kn_grid_d.y};
+        g.z = grid.z_axis();
+        g.kn_z = grid.kn_z_axis();
+
+        return g;
+    }
+
+
+    // The Planck source a ray collects in each cell. See Raytracer_bw::Scratch for the
+    // row layout.
+    //
+    // A cell emits k_abs*B per unit volume and solid angle, and the walk collects
+    // k_abs/k_null of the source at each collision, so the source per cell is all it
+    // needs. The top cell stands in for every layer above the box: its source is the
+    // optical-depth-weighted mean of theirs, which makes its emission their summed
+    // emission. With lump_dn and lump_up given, each direction instead gets the
+    // source a homogeneous slab of the lumped absorption optical depth tau needs to
+    // send that flux out of the face on its side: such a slab at source B lets
+    // pi*B*(1 - 2*E3(tau)) out of each face. Raytracer_lw's bundle_emission splits
+    // the same cell's emission the same way.
+    void bundle_source(
+            const Grid& grid, const bool top_at_1, const int nlay,
+            const Array_map_2d<const TF>& tau_gas,
+            const Array_map_2d<const TF>& ssa_gas,
+            const Array_map_2d<const TF>& tau_cld,
+            const Array_map_2d<const TF>& ssa_cld,
+            const Array_map_2d<const TF>& lay_source,
+            const Array_map_1d<const TF>& lump_dn,
+            const Array_map_1d<const TF>& lump_up,
+            const Array_2d<TF>& source,
+            const int c0,
+            const int ncol)
+    {
+        const int nz = grid.nz;
+        const int ktop = nz - 1;
+        const bool clouds = tau_cld.size() > 0;
+        const bool cld_scatters = clouds && ssa_cld.size() > 0;
+        const bool split = lump_dn.size() > 0;
+
+        parallel_for_2d("rt_bw_lw_source", {0, 0}, {ktop, ncol},
+            KOKKOS_LAMBDA(const int k, const int icol)
+            {
+                source(k, c0 + icol) = lay_source(layer_of(k, nlay, top_at_1), icol);
+            });
+
+        parallel_for_1d("rt_bw_lw_source_top", 0, ncol,
+            KOKKOS_LAMBDA(const int icol)
+            {
+                TF tau_sum = TF(0.);
+                TF power = TF(0.);
+                for (int k=ktop; k<nlay; ++k)
+                {
+                    const int ilay = layer_of(k, nlay, top_at_1);
+                    const TF t = tau_abs(tau_gas, ssa_gas, tau_cld, ssa_cld, clouds, cld_scatters, ilay, icol);
+                    tau_sum += t;
+                    power += t*lay_source(ilay, icol);
+                }
+
+                // A cell that absorbs nothing emits nothing whatever its source; the
+                // bottom layer's is as good as any.
+                const TF b_mean = tau_sum > TF(0.)
+                        ? power/tau_sum : lay_source(layer_of(ktop, nlay, top_at_1), icol);
+
+                TF b_dn = b_mean;
+                TF b_up = b_mean;
+
+                if (split)
+                {
+                    const TF esc = Exp_int::one_minus_2_exp_int_3(tau_sum);
+                    if (esc > TF(0.))
+                    {
+                        b_dn = lump_dn(icol)/(TF(M_PI)*esc);
+                        b_up = lump_up(icol)/(TF(M_PI)*esc);
+                    }
+                }
+
+                source(ktop, c0 + icol) = b_dn;
+                source(ktop + 1, c0 + icol) = b_up;
+            });
+    }
+
+
+    template<bool dz_constant>
+    void launch_lw(
+            const Rt_bw_kernels::Scene_lw& scene, const Camera& camera,
+            const int photons_per_pixel, const Array_2d<TF>& radiance,
+            const unsigned int gpt_offset, const unsigned int seed_xor)
+    {
+        const int nx = camera.nx;
+
+        Kokkos::parallel_for("rt_bw_lw_trace",
+            Kokkos::RangePolicy<Default_exec>(0, camera.npix()),
+            KOKKOS_LAMBDA(const int pix)
+            {
+                Rand::Rng rng((gpt_offset + static_cast<unsigned int>(pix)) ^ seed_xor);
+
+                radiance(pix / nx, pix % nx) += Rt_bw_kernels::trace_pixel_lw<dz_constant>(
+                        scene, camera, pix, photons_per_pixel, rng);
+            });
+    }
+
+
+    void check_image(const Camera& camera, const Array_2d<TF>& radiance)
+    {
+        if (radiance.extent(0) != std::size_t(camera.ny)
+                || radiance.extent(1) != std::size_t(camera.nx))
+            throw std::invalid_argument("The radiance image is not (camera.ny, camera.nx)");
+    }
+}
+
+
+Raytracer_bw::Camera Raytracer_bw::Camera::make(
+        const int type, const int nx, const int ny,
+        const Vector<TF>& position,
+        const TF yaw_deg, const TF pitch_deg, const TF roll_deg,
+        const TF fov)
+{
+    if (type < Fisheye || type > Top_of_atmosphere)
+        throw std::invalid_argument("Unknown camera type " + std::to_string(type));
+    if (nx <= 0 || ny <= 0)
+        throw std::invalid_argument("A camera needs at least one pixel each way");
+    if (type == Fisheye && !(fov > TF(0.) && fov <= TF(360.)))
+        throw std::invalid_argument("A fisheye's field of view is in (0, 360] degrees");
+    if (type == Rectangular && !(fov > TF(0.) && fov < TF(180.)))
+        throw std::invalid_argument("A rectangular camera's field of view is in (0, 180) degrees");
+    if (type != Top_of_atmosphere && position.z < TF(0.))
+        throw std::invalid_argument("The camera is below the surface");
+
+    Camera c;
+    c.type = type;
+    c.nx = nx;
+    c.ny = ny;
+    c.position = position;
+    c.fov = fov;
+
+    // Reference: Camera::setup_rotation_matrix.
+    const TF d2r = TF(M_PI/180.);
+    const TF cy = std::cos(yaw_deg*d2r), sy = std::sin(yaw_deg*d2r);
+    const TF cp = std::cos(pitch_deg*d2r), sp = std::sin(pitch_deg*d2r);
+    const TF cr = std::cos(roll_deg*d2r), sr = std::sin(roll_deg*d2r);
+
+    c.mx = Vector<TF>{cy*cp, cy*sp*sr - sy*cr, cy*sp*cr + sy*sr};
+    c.my = Vector<TF>{sy*cp, sy*sp*sr + cy*cr, sy*sp*cr - cy*sr};
+    c.mz = Vector<TF>{-sp, cp*sr, cp*cr};
+
+    // Reference: Camera::setup_normal_camera. The image plane is spanned by the
+    // camera's up and right, one focal length out along the view axis, and the
+    // narrower side is shrunk so that the pixels are square.
+    if (type == Rectangular)
+    {
+        const Vector<TF> depth{c.mx.x, c.my.x, c.mz.x};
+        const Vector<TF> height{c.mx.z, c.my.z, c.mz.z};
+
+        c.cam_height = height;
+        c.cam_width = scaled(normalized(cross(depth, height)), TF(-1.));
+        c.cam_depth = scaled(depth, TF(1.)/std::tan(fov*d2r/TF(2.)));
+
+        if (nx > ny)
+            c.cam_height = scaled(c.cam_height, TF(ny)/TF(nx));
+        else if (ny > nx)
+            c.cam_width = scaled(c.cam_width, TF(nx)/TF(ny));
+    }
+
+    return c;
+}
+
+
+Raytracer_bw::Scratch Raytracer_bw::Scratch::make(const Grid& grid)
+{
+    const int ncol = grid.ncol();
+    const auto no_init = Kokkos::WithoutInitializing;
+
+    Scratch s;
+    s.optics = Array_2d<Optics_cell>(Kokkos::view_alloc("rt_bw_optics", no_init), grid.nz, ncol);
+    s.k_null = Array_3d<TF>(Kokkos::view_alloc("rt_bw_k_null", no_init),
+                            grid.kn_z, grid.kn_y, grid.kn_x);
+    s.source = Array_2d<TF>(Kokkos::view_alloc("rt_bw_source", no_init), grid.nz + 1, ncol);
+
+    return s;
+}
+
+
+void Raytracer_bw::bundle_lw(
+        const Grid& grid,
+        const bool top_at_1,
+        const int nlay,
+        const Array_map_2d<const TF>& tau_gas,
+        const Array_map_2d<const TF>& ssa_gas,
+        const Array_map_2d<const TF>& tau_cld,
+        const Array_map_2d<const TF>& ssa_cld,
+        const Array_map_2d<const TF>& asy_cld,
+        const Array_map_2d<const TF>& lay_source,
+        const Array_map_1d<const TF>& lump_dn,
+        const Array_map_1d<const TF>& lump_up,
+        const Scratch& scratch,
+        const int c0,
+        const int ncol_blk)
+{
+    const int ncol = ncol_blk < 0 ? grid.ncol() : ncol_blk;
+
+    if (lump_dn.size() > 0 && !(nlay > grid.nz))
+        throw std::invalid_argument(
+                "lump_dn and lump_up are for a lumped top cell, and nothing was lumped");
+
+    Raytracer::bundle_optics(grid, top_at_1, nlay, tau_gas, ssa_gas,
+                             tau_cld, ssa_cld, asy_cld, scratch.optics, c0, ncol);
+    Raytracer::bundle_optics_tod(grid, top_at_1, nlay, tau_gas, ssa_gas,
+                                 tau_cld, ssa_cld, asy_cld, scratch.optics, c0, ncol);
+
+    bundle_source(grid, top_at_1, nlay, tau_gas, ssa_gas, tau_cld, ssa_cld,
+                  lay_source, lump_dn, lump_up, scratch.source, c0, ncol);
+}
+
+
+void Raytracer_bw::trace_bundled_lw(
+        const Grid& grid,
+        const Camera& camera,
+        const int photons_per_pixel,
+        const int igpt,
+        const Array_map_1d<const TF>& sfc_source,
+        const Array_map_1d<const TF>& sfc_emis,
+        const TF inc_dif,
+        const Array_2d<TF>& radiance,
+        const Scratch& scratch,
+        const unsigned int seed)
+{
+    check_image(camera, radiance);
+
+    const auto optics = Array_map_2d<const Optics_cell>(
+            scratch.optics.data(), grid.nz, grid.ncol());
+    Raytracer::create_knull_grid(grid, optics, scratch.k_null);
+
+    Rt_bw_kernels::Scene_lw scene;
+    scene.g = make_geometry(grid, scratch);
+    scene.source = Array_map_2d<const TF>(scratch.source.data(), grid.nz + 1, grid.ncol());
+    scene.sfc_source = sfc_source;
+    scene.sfc_emis = sfc_emis;
+    scene.inc_dif = inc_dif;
+
+    // Every pixel of every g-point starts a stream of its own; the seed changes them
+    // all at once.
+    const unsigned int gpt_offset = static_cast<unsigned int>(igpt)*static_cast<unsigned int>(camera.npix());
+    const unsigned int seed_xor = Rand::seed_offset(seed);
+
+    if (grid.dz_constant)
+        launch_lw<true>(scene, camera, photons_per_pixel, radiance, gpt_offset, seed_xor);
+    else
+        launch_lw<false>(scene, camera, photons_per_pixel, radiance, gpt_offset, seed_xor);
+}
+
+
+void Raytracer_bw::trace_rays_lw(
+        const Grid& grid,
+        const bool top_at_1,
+        const Camera& camera,
+        const int photons_per_pixel,
+        const int igpt,
+        const Array_map_2d<const TF>& tau_gas,
+        const Array_map_2d<const TF>& ssa_gas,
+        const Array_map_2d<const TF>& tau_cld,
+        const Array_map_2d<const TF>& ssa_cld,
+        const Array_map_2d<const TF>& asy_cld,
+        const Array_map_2d<const TF>& lay_source,
+        const Array_map_1d<const TF>& sfc_source,
+        const Array_map_1d<const TF>& sfc_emis,
+        const TF inc_dif,
+        const Array_map_1d<const TF>& lump_dn,
+        const Array_map_1d<const TF>& lump_up,
+        const Array_2d<TF>& radiance,
+        const Scratch& scratch,
+        const unsigned int seed)
+{
+    const int nlay = static_cast<int>(tau_gas.extent(0));
+
+    bundle_lw(grid, top_at_1, nlay, tau_gas, ssa_gas, tau_cld, ssa_cld, asy_cld,
+              lay_source, lump_dn, lump_up, scratch);
+
+    trace_bundled_lw(grid, camera, photons_per_pixel, igpt, sfc_source, sfc_emis,
+                     inc_dif, radiance, scratch, seed);
+}
