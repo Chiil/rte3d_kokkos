@@ -235,19 +235,64 @@ namespace Rt_common
     }
 
 
-    // Which of the two scatterers deflected the photon, and by how much. The draw is
-    // over the scattering coefficients of the cell; a cloud uses Henyey-Greenstein
-    // with the asymmetry the RRTMGP tables give, a gas the Rayleigh law.
+    // Which of the two scatterers deflected the photon: a cloud, which scatters as
+    // Henyey-Greenstein with the asymmetry the RRTMGP tables give, or the gas, which
+    // scatters by the Rayleigh law. The draw is over the scattering coefficients of
+    // the cell.
+    struct Scatterer
+    {
+        bool cloud;
+        TF g;
+    };
+
+    // Below this a cloud scatters isotropically: Henyey-Greenstein divides by g.
+    KOKKOS_INLINE_FUNCTION constexpr TF g_min() { return TF(1.e-6); }
+
+    RTE3D_DEVICE_FUNCTION
+    Scatterer pick_scatterer(const Optics_cell& optics, const TF k_sca_tot, Rand::Rng& rng)
+    {
+        const bool by_cloud = rng()*k_sca_tot < optics.k_sca_cld;
+        return Scatterer{by_cloud, Kokkos::min(TF(1.) - eps(), optics.asy_cld)};
+    }
+
+    // The cosine of the angle a scatterer deflects by, drawn from its phase function.
+    RTE3D_DEVICE_FUNCTION
+    TF sample_cos_scat(const Scatterer& sc, Rand::Rng& rng)
+    {
+        return !sc.cloud ? rayleigh(rng())
+                : (sc.g > g_min() ? henyey(sc.g, rng()) : TF(2.)*rng() - TF(1.));
+    }
+
+    // Both draws at once, for a walk that does not need to know which it was.
     RTE3D_DEVICE_FUNCTION
     TF sample_cos_scat(const Optics_cell& optics, const TF k_sca_tot, Rand::Rng& rng)
     {
-        const bool by_cloud = rng()*k_sca_tot < optics.k_sca_cld;
-        const TF g = Kokkos::min(TF(1.) - eps(), optics.asy_cld);
+        return sample_cos_scat(pick_scatterer(optics, k_sca_tot, rng), rng);
+    }
 
-        // Henyey-Greenstein divides by g, so a cloud that happens to scatter
-        // isotropically gets the isotropic law directly.
-        return !by_cloud ? rayleigh(rng())
-                : (g > TF(1.e-6) ? henyey(g, rng()) : TF(2.)*rng() - TF(1.));
+
+    // The phase functions themselves, normalized to one over the sphere: the
+    // probability per steradian of a deflection by an angle of cosine cos_angle. The
+    // backward shortwave tracer needs the value, not only a draw, to estimate how
+    // much sunlight a scattering event sends towards the camera.
+    KOKKOS_INLINE_FUNCTION
+    TF rayleigh_phase(const TF cos_angle)
+    {
+        return TF(3./(16.*M_PI))*(TF(1.) + cos_angle*cos_angle);
+    }
+
+    KOKKOS_INLINE_FUNCTION
+    TF henyey_phase(const TF g, const TF cos_angle)
+    {
+        const TF denom = Kokkos::max(eps(), TF(1.) + g*g - TF(2.)*g*cos_angle);
+        return TF(1./(4.*M_PI))*(TF(1.) - g*g)/(denom*Kokkos::sqrt(denom));
+    }
+
+    KOKKOS_INLINE_FUNCTION
+    TF phase(const Scatterer& sc, const TF cos_angle)
+    {
+        return !sc.cloud ? rayleigh_phase(cos_angle)
+                : (sc.g > g_min() ? henyey_phase(sc.g, cos_angle) : TF(1./(4.*M_PI)));
     }
 
 

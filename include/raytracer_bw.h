@@ -166,5 +166,55 @@ namespace Raytracer_bw
             const Scratch& scratch,
             const unsigned int seed = 0);
 
+    // Trace one shortwave g-point into a radiance image.
+    //
+    // The inputs are those of Raytracer::trace_rays, read the same way: mu0 and azi
+    // the sun's cosine zenith and its azimuth from north, clockwise, in radians;
+    // inc_dir the direct irradiance on a horizontal plane at the top, already
+    // multiplied by mu0, and inc_dif the diffuse one, taken as isotropic. sfc_type is
+    // per column, as for the forward tracer.
+    //
+    // The sun is a disk 0.266 degrees across, as in the reference: a camera looking
+    // at it sees its radiance, the direct irradiance over the disk's solid angle, so
+    // the sun in an image is as bright as it is small. The image is (camera.ny,
+    // camera.nx) in W/m2/sr, and the g-point's radiance is added into it.
+    void trace_rays_sw(
+            const Grid& grid,
+            const bool top_at_1,
+            const Camera& camera,
+            const int photons_per_pixel,
+            const int igpt,
+            const Array_map_2d<const TF>& tau_gas,   // (nlay, ncol)
+            const Array_map_2d<const TF>& ssa_gas,   // (nlay, ncol)
+            const Array_map_2d<const TF>& tau_cld,   // (nlay, ncol), may be empty
+            const Array_map_2d<const TF>& ssa_cld,   // (nlay, ncol), may be empty
+            const Array_map_2d<const TF>& asy_cld,   // (nlay, ncol), may be empty
+            const Array_map_1d<const TF>& sfc_alb,   // (ncol)
+            const Array_map_1d<const int>& sfc_type, // (ncol)
+            const TF mu0,
+            const TF azi,
+            const TF inc_dir,
+            const TF inc_dif,
+            const Array_2d<TF>& radiance,            // (camera.ny, camera.nx)
+            const Scratch& scratch,
+            const unsigned int seed = 0);
+
+    // The same in two steps: Raytracer::bundle_optics and bundle_optics_tod into
+    // scratch.optics for every block of columns, then trace_bundled_sw.
+    void trace_bundled_sw(
+            const Grid& grid,
+            const Camera& camera,
+            const int photons_per_pixel,
+            const int igpt,
+            const Array_map_1d<const TF>& sfc_alb,   // (ncol)
+            const Array_map_1d<const int>& sfc_type, // (ncol)
+            const TF mu0,
+            const TF azi,
+            const TF inc_dir,
+            const TF inc_dif,
+            const Array_2d<TF>& radiance,
+            const Scratch& scratch,
+            const unsigned int seed = 0);
+
     void init_python_bindings(py::module_& m);
 }

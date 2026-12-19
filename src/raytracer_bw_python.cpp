@@ -168,4 +168,78 @@ void Raytracer_bw::init_python_bindings(py::module_& m)
         "box. The inputs are those of trace_rays_lw: (nlay, ncol) optical properties "
         "and Planck sources with ncol = nx*ny, layers from nz-1 upward lumped into the "
         "top cell. Returns the radiance image, (camera.ny, camera.nx), in W/m2/sr.");
+
+    m.def("trace_rays_bw_sw",
+        [](const Numpy::In<TF>& tau_gas, const Numpy::In<TF>& ssa_gas,
+           const Numpy::In<TF>& sfc_alb,
+           const int nx, const int ny, const int nz,
+           const TF dx, const TF dy, const Numpy::In<TF>& z_lev,
+           const Camera& camera,
+           const TF mu0, const TF azi, const TF inc_dir, const TF inc_dif,
+           const int photons_per_pixel,
+           const std::optional<Numpy::In<TF>>& tau_cld,
+           const std::optional<Numpy::In<TF>>& ssa_cld,
+           const std::optional<Numpy::In<TF>>& asy_cld,
+           const std::optional<Numpy::In<int>>& sfc_type,
+           const bool top_at_1,
+           const int kn_x, const int kn_y, const int kn_z,
+           const unsigned int seed) -> py::object
+        {
+            Runtime::get();
+
+            const Grid grid = Grid::make(
+                    nx, ny, nz, dx, dy, Numpy::to_vector<TF>(z_lev, "z_lev"),
+                    kn_x, kn_y, kn_z);
+
+            auto tau_gas_d = Numpy::to_device_2d<TF>(tau_gas, "tau_gas");
+            auto ssa_gas_d = Numpy::to_device_2d<TF>(ssa_gas, "ssa_gas");
+            auto sfc_alb_d = Numpy::to_device_1d<TF>(sfc_alb, "sfc_alb");
+            auto tau_cld_d = optional_2d(tau_cld, "tau_cld");
+            auto ssa_cld_d = optional_2d(ssa_cld, "ssa_cld");
+            auto asy_cld_d = optional_2d(asy_cld, "asy_cld");
+
+            const int nlay = static_cast<int>(tau_gas_d.extent(0));
+            const int ncol = static_cast<int>(tau_gas_d.extent(1));
+
+            if (ncol != grid.ncol())
+                throw std::invalid_argument("tau_gas has " + std::to_string(ncol)
+                        + " columns where the grid has " + std::to_string(grid.ncol()));
+            if (nz > nlay)
+                throw std::invalid_argument("The ray-tracing grid is deeper than the atmosphere");
+
+            const auto sfc_type_d = Raytracer::sfc_type_from_numpy(sfc_type, ncol);
+
+            Array_2d<TF> radiance("rt_bw_radiance", camera.ny, camera.nx);
+            const auto scratch = Scratch::make(grid);
+
+            trace_rays_sw(
+                    grid, top_at_1, camera, photons_per_pixel, 0,
+                    as_const_2d(tau_gas_d), as_const_2d(ssa_gas_d),
+                    as_const_2d(tau_cld_d), as_const_2d(ssa_cld_d), as_const_2d(asy_cld_d),
+                    as_const_1d(sfc_alb_d),
+                    Array_map_1d<const int>(sfc_type_d.data(), ncol),
+                    mu0, azi, inc_dir, inc_dif,
+                    radiance, scratch, seed);
+            Kokkos::fence();
+
+            return Numpy::from_device(radiance);
+        },
+        py::arg("tau_gas"), py::arg("ssa_gas"), py::arg("sfc_alb"),
+        py::arg("nx"), py::arg("ny"), py::arg("nz"),
+        py::arg("dx"), py::arg("dy"), py::arg("z_lev"),
+        py::arg("camera"),
+        py::arg("mu0"), py::arg("azi") = TF(0.),
+        py::arg("inc_dir") = TF(1.), py::arg("inc_dif") = TF(0.),
+        py::arg("photons_per_pixel") = 256,
+        py::arg("tau_cld") = py::none(), py::arg("ssa_cld") = py::none(),
+        py::arg("asy_cld") = py::none(),
+        py::arg("sfc_type") = py::none(),
+        py::arg("top_at_1") = false,
+        py::arg("kn_x") = 0, py::arg("kn_y") = 0, py::arg("kn_z") = 0,
+        py::arg("seed") = 0,
+        "Trace one shortwave g-point backward from a camera into a three-dimensional "
+        "box. The inputs are those of trace_rays: (nlay, ncol) optical properties "
+        "with ncol = nx*ny, layers from nz-1 upward lumped into the top cell; inc_dir "
+        "is the direct irradiance on a horizontal plane, already times mu0. Returns "
+        "the radiance image, (camera.ny, camera.nx), in W/m2/sr.");
 }

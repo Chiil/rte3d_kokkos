@@ -71,6 +71,26 @@ namespace Rt_bw_kernels
     };
 
 
+    // What the shortwave walk adds to the geometry: the sun, the sky and the surface.
+    struct Scene_sw
+    {
+        Geometry g;
+        Array_map_1d<const TF> sfc_alb;     // (ncol)
+        Array_map_1d<const int> sfc_type;   // (ncol) Rt_common::Surface_type
+
+        Vector<TF> to_sun;                  // unit vector towards the sun
+        TF sun_radiance = TF(0.);           // [W/m2/sr], over the solar disk
+        TF sun_irradiance = TF(0.);         // [W/m2], normal to the beam
+        TF sky_radiance = TF(0.);           // [W/m2/sr], isotropic, entering the top
+    };
+
+
+    // The solar disk, half an angle of 0.266 degrees, as the reference has it. A ray
+    // sees the sun when it points within the disk.
+    KOKKOS_INLINE_FUNCTION constexpr TF cos_half_angle_sun() { return TF(0.9999891776066407); }
+    KOKKOS_INLINE_FUNCTION constexpr double sun_solid_angle() { return 6.799910294339209e-05; }   // 2*pi*(1 - cos)
+
+
     // Start a ray from pixel pix of the camera, at a random point within the pixel.
     //
     // A camera above the box looks at it from outside, and a ray that would meet the
@@ -372,6 +392,269 @@ namespace Rt_bw_kernels
                 sum += walk_lw<dz_constant>(s, position, direction, s_min, rng);
             else
                 sum += s.inc_dif*TF(1./M_PI);
+        }
+
+        return sum/photons_per_pixel;
+    }
+
+
+    // The transmittance from position to the top of the box along direction, which
+    // points upward. Ratio tracking (Novak et al. 2014): tentative collisions come at
+    // the block's null-collision rate, and each multiplies the transmittance by the
+    // share of that rate the cell does not extinguish. That is an unbiased estimate
+    // without a collision ever ending the walk, so where the reference's
+    // decomposition tracking returns 0 or 1, this returns the fraction in between.
+    // A transmittance that has become small goes through roulette, so that a ray
+    // into an opaque cloud does not walk all the way through it for nothing.
+    template<bool dz_constant>
+    RTE3D_DEVICE_FUNCTION
+    TF transmission(const Geometry& g, Vector<TF> position, const Vector<TF>& direction,
+                    const TF s_min, Rand::Rng& rng)
+    {
+        constexpr TF t_roulette = TF(1.e-3);
+
+        TF t = TF(1.);
+        TF tau = TF(0.);
+        bool transition = false;
+        Block b;
+
+        for (int n_events=0; n_events<max_events(); ++n_events)
+        {
+            if (b.d_max == TF(0.))
+                enter_block<dz_constant>(g, position, direction, b);
+
+            if (!transition)
+                tau = sample_tau(rng());
+            transition = false;
+
+            const TF dn = Kokkos::max(eps(), tau*b.k_null_inv);
+
+            if (dn >= b.d_max)
+            {
+                step_to_face(position, direction, b.d_max, s_min);
+
+                if (position.z >= g.grid_size.z)
+                    return t;
+
+                cross_face(g, position, direction, s_min);
+                tau -= b.d_max*b.k_null;
+                b.d_max = TF(0.);
+                transition = true;
+            }
+            else
+            {
+                step_in_block(g, b, position, direction, dn, s_min);
+
+                const int i = coord_to_index(position.x, g.grid_d_inv.x, g.grid_cells.x);
+                const int j = coord_to_index(position.y, g.grid_d_inv.y, g.grid_cells.y);
+                const int k = g.z.index<dz_constant>(position.z);
+
+                t *= Kokkos::max(TF(0.), TF(1.) - g.optics(k, g.column(i, j)).k_ext*b.k_null_inv);
+
+                if (t < t_roulette)
+                {
+                    if (rng() < TF(0.5))
+                        return TF(0.);
+                    t *= TF(2.);
+                }
+
+                b.d_max -= dn;
+            }
+        }
+
+        return TF(0.);
+    }
+
+
+    // An upward direction at random, uniform over the hemisphere (cosine_direction
+    // would draw it cosine-weighted). The sky's radiance is spread uniformly over it.
+    RTE3D_DEVICE_FUNCTION
+    Vector<TF> uniform_upward(Rand::Rng& rng)
+    {
+        const TF mu = off_horizontal(rng());
+        const TF azimuth = TF(2.*M_PI)*rng();
+        const TF sin_theta = Kokkos::sqrt(TF(1.) - mu*mu + eps());
+
+        return Vector<TF>{sin_theta*Kokkos::sin(azimuth), sin_theta*Kokkos::cos(azimuth), mu};
+    }
+
+
+    // The radiance one ray collects, walking backward from the camera.
+    //
+    // The sun is seen only through local estimates: at every scattering event and
+    // every surface reflection, the ray asks how much sunlight that event would send
+    // back along it -- the phase function or the surface's reflection towards the
+    // sun, times the transmittance to it -- and the same for the sky, along one
+    // direction drawn at random. The ray then carries on in a direction drawn from the
+    // same law. What it meets on the way that is not an event -- the sun's disk, or
+    // the sky out of the top -- it does not score, because the local estimates have
+    // already counted it; except when it has had no event yet, for that is the
+    // camera looking straight at it. Absorption is taken out of the weight, as in the
+    // longwave walk. Reference: ray_tracer_kernel_bw_sw.
+    template<bool dz_constant>
+    RTE3D_DEVICE_FUNCTION
+    TF walk_sw(const Scene_sw& s, Vector<TF> position, Vector<TF> direction,
+               const TF s_min, Rand::Rng& rng)
+    {
+        const Geometry& g = s.g;
+        const bool sky = s.sky_radiance > TF(0.);
+
+        TF radiance = TF(0.);
+        TF weight = TF(1.);
+        TF tau = TF(0.);
+        bool transition = false;
+        bool scattered = false;
+        Block b;
+
+        // The camera itself looking into the sun.
+        if (dot(direction, s.to_sun) > cos_half_angle_sun())
+            radiance += s.sun_radiance*transmission<dz_constant>(g, position, s.to_sun, s_min, rng);
+
+        for (int n_events=0; n_events<max_events(); ++n_events)
+        {
+            if (b.d_max == TF(0.))
+                enter_block<dz_constant>(g, position, direction, b);
+
+            if (!transition)
+                tau = sample_tau(rng());
+            transition = false;
+
+            const TF dn = Kokkos::max(eps(), tau*b.k_null_inv);
+
+            if (dn >= b.d_max)
+            {
+                step_to_face(position, direction, b.d_max, s_min);
+
+                if (position.z < eps())
+                {
+                    position.z = eps();
+                    b.d_max = TF(0.);
+
+                    const int i = coord_to_index(position.x, g.grid_d_inv.x, g.grid_cells.x);
+                    const int j = coord_to_index(position.y, g.grid_d_inv.y, g.grid_cells.y);
+                    const int ij = g.column(i, j);
+
+                    const Surface_reflectance refl = surface_reflectance(
+                            s.sfc_type(ij), s.sfc_alb(ij), Kokkos::max(-direction.z, TF(0.)));
+                    const TF r_tot = refl.spec + refl.diff;
+
+                    Vector<TF> mirrored = direction;
+                    mirrored.z = -mirrored.z;
+
+                    // The sun: the Lambertian part sends cos/pi of the beam towards
+                    // the camera, the specular part all of it, but only when the
+                    // mirrored ray lands in the solar disk.
+                    TF p_sun = refl.diff*Kokkos::max(s.to_sun.z, TF(0.))*TF(1./M_PI)*s.sun_irradiance;
+                    if (refl.spec > TF(0.) && dot(mirrored, s.to_sun) > cos_half_angle_sun())
+                        p_sun += refl.spec*s.sun_radiance;
+                    if (p_sun > TF(0.))
+                        radiance += weight*p_sun*transmission<dz_constant>(g, position, s.to_sun, s_min, rng);
+
+                    // The sky: the mirrored ray sees it directly, and the Lambertian
+                    // part sees it along a cosine-weighted direction, which makes the
+                    // estimate the albedo times the sky radiance times the
+                    // transmittance along it.
+                    if (sky)
+                    {
+                        if (refl.spec > TF(0.))
+                            radiance += weight*refl.spec*s.sky_radiance
+                                    *transmission<dz_constant>(g, position, mirrored, s_min, rng);
+                        if (refl.diff > TF(0.))
+                            radiance += weight*refl.diff*s.sky_radiance
+                                    *transmission<dz_constant>(g, position, cosine_direction(TF(1.), rng), s_min, rng);
+                    }
+
+                    const bool specular = refl.spec > TF(0.) && rng()*r_tot < refl.spec;
+
+                    weight *= r_tot;
+                    roulette(weight, rng);
+                    if (weight == TF(0.))
+                        return radiance;
+
+                    direction = specular ? mirrored : cosine_direction(TF(1.), rng);
+                    scattered = true;
+                }
+                else if (position.z >= g.grid_size.z)
+                {
+                    return scattered ? radiance : radiance + weight*s.sky_radiance;
+                }
+                else
+                {
+                    cross_face(g, position, direction, s_min);
+                    tau -= b.d_max*b.k_null;
+                    b.d_max = TF(0.);
+                    transition = true;
+                }
+            }
+            else
+            {
+                step_in_block(g, b, position, direction, dn, s_min);
+
+                const int i = coord_to_index(position.x, g.grid_d_inv.x, g.grid_cells.x);
+                const int j = coord_to_index(position.y, g.grid_d_inv.y, g.grid_cells.y);
+                const int k = g.z.index<dz_constant>(position.z);
+
+                const Optics_cell optics = g.optics(k, g.column(i, j));
+                const TF k_sca_tot = optics.k_sca_gas + optics.k_sca_cld;
+                const TF k_abs = optics.k_ext - k_sca_tot;
+
+                // As in the forward walk, k_abs/k_null rather than its complement,
+                // so that a conservative cell leaves the weight exactly alone.
+                weight *= TF(1.) - k_abs*b.k_null_inv;
+                roulette(weight, rng);
+                if (weight == TF(0.))
+                    return radiance;
+
+                if (rng()*(b.k_null - k_abs) >= k_sca_tot)
+                {
+                    b.d_max -= dn;
+                }
+                else
+                {
+                    b.d_max = TF(0.);
+
+                    const Scatterer sc = pick_scatterer(optics, k_sca_tot, rng);
+
+                    radiance += weight*phase(sc, dot(direction, s.to_sun))*s.sun_irradiance
+                            *transmission<dz_constant>(g, position, s.to_sun, s_min, rng);
+
+                    // The sky along a uniformly drawn upward direction: its radiance
+                    // over a probability density of 1/(2*pi).
+                    if (sky)
+                    {
+                        const Vector<TF> d = uniform_upward(rng);
+                        radiance += weight*phase(sc, dot(direction, d))*TF(2.*M_PI)*s.sky_radiance
+                                *transmission<dz_constant>(g, position, d, s_min, rng);
+                    }
+
+                    direction = scatter_direction(direction, sample_cos_scat(sc, rng), rng);
+                    scattered = true;
+                }
+            }
+        }
+
+        return radiance;
+    }
+
+
+    // The mean radiance of photons_per_pixel rays from one pixel.
+    template<bool dz_constant>
+    RTE3D_DEVICE_FUNCTION
+    TF trace_pixel_sw(const Scene_sw& s, const Camera& cam, const int pix,
+                      const int photons_per_pixel, Rand::Rng& rng)
+    {
+        const TF s_min = s.g.s_min();
+
+        TF sum = TF(0.);
+        for (int n=0; n<photons_per_pixel; ++n)
+        {
+            Vector<TF> position, direction;
+
+            if (camera_ray(cam, s.g, pix, s_min, rng, position, direction))
+                sum += walk_sw<dz_constant>(s, position, direction, s_min, rng);
+            else
+                sum += s.sky_radiance
+                        + (dot(direction, s.to_sun) > cos_half_angle_sun() ? s.sun_radiance : TF(0.));
         }
 
         return sum/photons_per_pixel;

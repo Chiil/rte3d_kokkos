@@ -149,6 +149,26 @@ namespace
     }
 
 
+    template<bool dz_constant>
+    void launch_sw(
+            const Rt_bw_kernels::Scene_sw& scene, const Camera& camera,
+            const int photons_per_pixel, const Array_2d<TF>& radiance,
+            const unsigned int gpt_offset, const unsigned int seed_xor)
+    {
+        const int nx = camera.nx;
+
+        Kokkos::parallel_for("rt_bw_sw_trace",
+            Kokkos::RangePolicy<Default_exec>(0, camera.npix()),
+            KOKKOS_LAMBDA(const int pix)
+            {
+                Rand::Rng rng((gpt_offset + static_cast<unsigned int>(pix)) ^ seed_xor);
+
+                radiance(pix / nx, pix % nx) += Rt_bw_kernels::trace_pixel_sw<dz_constant>(
+                        scene, camera, pix, photons_per_pixel, rng);
+            });
+    }
+
+
     void check_image(const Camera& camera, const Array_2d<TF>& radiance)
     {
         if (radiance.extent(0) != std::size_t(camera.ny)
@@ -326,4 +346,88 @@ void Raytracer_bw::trace_rays_lw(
 
     trace_bundled_lw(grid, camera, photons_per_pixel, igpt, sfc_source, sfc_emis,
                      inc_dif, radiance, scratch, seed);
+}
+
+
+void Raytracer_bw::trace_bundled_sw(
+        const Grid& grid,
+        const Camera& camera,
+        const int photons_per_pixel,
+        const int igpt,
+        const Array_map_1d<const TF>& sfc_alb,
+        const Array_map_1d<const int>& sfc_type,
+        const TF mu0,
+        const TF azi,
+        const TF inc_dir,
+        const TF inc_dif,
+        const Array_2d<TF>& radiance,
+        const Scratch& scratch,
+        const unsigned int seed)
+{
+    check_image(camera, radiance);
+
+    if (!(mu0 > TF(0.) && mu0 <= TF(1.)))
+        throw std::invalid_argument("The backward tracer needs the sun above the horizon");
+
+    const auto optics = Array_map_2d<const Optics_cell>(
+            scratch.optics.data(), grid.nz, grid.ncol());
+    Raytracer::create_knull_grid(grid, optics, scratch.k_null);
+
+    Rt_bw_kernels::Scene_sw scene;
+    scene.g = make_geometry(grid, scratch);
+    scene.sfc_alb = sfc_alb;
+    scene.sfc_type = sfc_type;
+
+    // Towards the sun: the forward tracer's direction of travel, reversed. The
+    // azimuth is from north, clockwise. Reference: raytracer_sw.cu.
+    const TF zenith = std::acos(mu0);
+    scene.to_sun = Vector<TF>{
+            TF(std::sin(zenith)*std::cos(TF(0.5*M_PI) - azi)),
+            TF(std::sin(zenith)*std::sin(TF(0.5*M_PI) - azi)),
+            mu0};
+
+    scene.sun_irradiance = inc_dir/mu0;
+    scene.sun_radiance = TF(scene.sun_irradiance/Rt_bw_kernels::sun_solid_angle());
+    scene.sky_radiance = inc_dif*TF(1./M_PI);
+
+    const unsigned int gpt_offset = static_cast<unsigned int>(igpt)*static_cast<unsigned int>(camera.npix());
+    const unsigned int seed_xor = Rand::seed_offset(seed);
+
+    if (grid.dz_constant)
+        launch_sw<true>(scene, camera, photons_per_pixel, radiance, gpt_offset, seed_xor);
+    else
+        launch_sw<false>(scene, camera, photons_per_pixel, radiance, gpt_offset, seed_xor);
+}
+
+
+void Raytracer_bw::trace_rays_sw(
+        const Grid& grid,
+        const bool top_at_1,
+        const Camera& camera,
+        const int photons_per_pixel,
+        const int igpt,
+        const Array_map_2d<const TF>& tau_gas,
+        const Array_map_2d<const TF>& ssa_gas,
+        const Array_map_2d<const TF>& tau_cld,
+        const Array_map_2d<const TF>& ssa_cld,
+        const Array_map_2d<const TF>& asy_cld,
+        const Array_map_1d<const TF>& sfc_alb,
+        const Array_map_1d<const int>& sfc_type,
+        const TF mu0,
+        const TF azi,
+        const TF inc_dir,
+        const TF inc_dif,
+        const Array_2d<TF>& radiance,
+        const Scratch& scratch,
+        const unsigned int seed)
+{
+    const int nlay = static_cast<int>(tau_gas.extent(0));
+
+    Raytracer::bundle_optics(grid, top_at_1, nlay, tau_gas, ssa_gas,
+                             tau_cld, ssa_cld, asy_cld, scratch.optics);
+    Raytracer::bundle_optics_tod(grid, top_at_1, nlay, tau_gas, ssa_gas,
+                                 tau_cld, ssa_cld, asy_cld, scratch.optics);
+
+    trace_bundled_sw(grid, camera, photons_per_pixel, igpt, sfc_alb, sfc_type,
+                     mu0, azi, inc_dir, inc_dif, radiance, scratch, seed);
 }
