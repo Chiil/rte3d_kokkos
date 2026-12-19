@@ -67,8 +67,8 @@ namespace Rt_bw_kernels
     {
         Geometry g;
         Array_map_2d<const TF> lev_source;  // (nz+1, ncol) [W/m2/sr], see Scratch
-        Array_map_2d<const TF> lump_source; // (2, ncol) [W/m2/sr], see Scratch
-        int k_lin = 0;                      // cells below this one are linear
+        Array_map_2d<const TF> lump_source; // (4, ncol) [W/m2/sr], see Scratch
+        int k_lin = 0;                      // cells below this one read lev_source
         Array_map_1d<const TF> sfc_source;  // (ncol) [W/m2/sr]
         Array_map_1d<const TF> sfc_emis;    // (ncol)
         TF inc_dif = TF(0.);                // [W/m2]
@@ -376,20 +376,16 @@ namespace Rt_bw_kernels
                 const TF f_abs = k_abs*b.k_null_inv;
 
                 // The source where the ray collides, linear in height within the cell.
-                // A lumped top cell is homogeneous, and a ray travelling down into it
-                // sees what it emits upward.
-                TF source;
-                if (k < s.k_lin)
-                {
-                    const TF z_lo = g.z.face<dz_constant>(k);
-                    const TF z_hi = g.z.face<dz_constant>(k + 1);
-                    const TF f = Kokkos::min(TF(1.), Kokkos::max(TF(0.),
-                            (position.z - z_lo)/(z_hi - z_lo)));
-                    const TF b_lo = s.lev_source(k, ij);
-                    source = b_lo + f*(s.lev_source(k + 1, ij) - b_lo);
-                }
-                else
-                    source = s.lump_source(direction.z < TF(0.) ? 1 : 0, ij);
+                // A lumped top cell emits each hemisphere from its own, and a ray
+                // travelling up sees what it emits down.
+                TF b_lo, b_hi;
+                Raytracer::face_sources(s.lev_source, s.lump_source, s.k_lin, k, ij,
+                                        direction.z > TF(0.), b_lo, b_hi);
+                const TF z_lo = g.z.face<dz_constant>(k);
+                const TF z_hi = g.z.face<dz_constant>(k + 1);
+                const TF f = Kokkos::min(TF(1.), Kokkos::max(TF(0.),
+                        (position.z - z_lo)/(z_hi - z_lo)));
+                const TF source = b_lo + f*(b_hi - b_lo);
 
                 radiance += weight*f_abs*source;
 

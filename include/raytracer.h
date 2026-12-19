@@ -292,6 +292,33 @@ namespace Raytracer
     }
 
 
+    // The sources at the bottom and the top face of cell k of column icol, which its
+    // emission is linear in height between: the Planck sources at its faces, or for a
+    // lumped top cell (k >= k_lin) the pair for the direction of the emission, down or
+    // up, which the longwave tracers keep in lump_source: rows 0 and 1 the downward
+    // emission's bottom and top, rows 2 and 3 the upward's (see Lumped_cell::make). An absorption is the reverse of an emission,
+    // so one by a photon travelling up takes the downward pair, and a backward ray
+    // travelling up sees it.
+    KOKKOS_INLINE_FUNCTION
+    void face_sources(
+            const Array_map_2d<const TF>& lev_source, const Array_map_2d<const TF>& lump_source,
+            const int k_lin, const int k, const int icol, const bool emitted_down,
+            TF& b_lo, TF& b_hi)
+    {
+        if (k < k_lin)
+        {
+            b_lo = lev_source(k, icol);
+            b_hi = lev_source(k + 1, icol);
+        }
+        else
+        {
+            const int row = emitted_down ? 0 : 2;
+            b_lo = lump_source(row, icol);
+            b_hi = lump_source(row + 1, icol);
+        }
+    }
+
+
     // Extinction and the two scattering coefficients per cell, from the optical depths
     // of one g-point, and the null-collision maxima taken over them. Shared with the
     // longwave tracer, which builds exactly the same scene out of its own optical

@@ -90,9 +90,10 @@ g-point traced, where the opaque g-points traded photons between cells at one
 temperature; the surface fluxes, which come out of the surface's own net exchange, 8-
 and 70-fold. The fluxes at the top do not gain: they exchange with cold space, where
 the factor is one, or are crossing counts. Reciprocity is what the factor rests on, and
-the lumped top cell emits each hemisphere at its own source; it holds with a source per
+the lumped top cell emits each hemisphere from its own source; it holds with a source per
 direction, an absorption by the cell of a photon travelling up being scored against the
-cell's downward source, the one its reverse was emitted at. Within a cell the source is
+cell's downward source where it is absorbed, the one its reverse was emitted at. Within a
+cell the source is
 linear in height between the Planck sources at its faces (`lev_source`, after
 rte-rrtmgp-cpp #86): the cell emits at their mean, from a height drawn in proportion to
 the source there, and the backward tracer collects the source where its ray collides. In
@@ -106,9 +107,22 @@ shortwave. A single source cannot stand in for it: on the LES field that air is 
 warmer at its bottom than at its top, and one optical-depth-weighted source sent 12
 percent too little down into the box and 20 percent too much to space. So every traced
 g-point first solves the lumped air plane-parallel on its own, over a black floor that
-emits nothing, and the cell emits each hemisphere at the source that gets that solve's
-flux out of the face on its side, through `1 - 2*E3(tau)` of its optical depth. Without
-scattering this is exact. The reference instead discards the air above the box and
+emits nothing, and the cell emits each hemisphere from a source linear in height, fitted
+to two moments of what the lumped layers send out of the face it leaves through -- the
+flux, and the radiance averaged over the cosine -- and scaled to that solve's flux
+(`Lumped_cell::make`). The flux is how much leaves; the mean, which weights grazing
+angles, is how much of it the cells beyond the face absorb, exactly so for a thin one.
+A source per hemisphere constant in height got the first and not the second: in the
+test case the four cells under the lump cooled 4 percent too much, and 0.5 percent too
+much reached the surface. Taking the source at the exit face from the air there fails
+where that air is nearly transparent, as at the bottom of a lump whose optical depth
+lies high up, and one source fitted to both fluxes puts the face too bright where it
+lies low. With the moments the fit is exact for air whose source is linear in optical
+depth, and within half a percent in the cells beneath for the profiles tested,
+whichever end the optical depth lies at, but for a lump with nearly all its optical
+depth at its top, where it falls back to the flux alone. On the LES field without
+scattering, against a 16-angle plane-parallel solve, the cooling of the top five cells
+agrees to 0.015 K/day. The reference instead discards the air above the box and
 feeds its downward flux in as a domain-mean scalar, which loses the outgoing longwave and
 the column-to-column variation of what enters the box.
 
@@ -127,7 +141,8 @@ tracers' bundled optics and null-collision grid as they are, and the air above t
 stays lumped into its top cell. A camera above the box sees that cell's top as the top
 of the atmosphere. In the longwave a ray collects the emission of every cell it collides
 in, weighted by the share of the block's extinction that absorbs, and a ray looking up
-into the lumped cell sees the source that gets `lump_dn` out of it. In the shortwave the
+into the lumped cell sees its downward source, one looking down its upward one. In the
+shortwave the
 sun and the sky are seen by local estimates at every scattering event and reflection,
 with the transmittance to them by ratio tracking. One thread follows every ray of a
 pixel, so an image needs no atomics. `Solver::solve_lw_bw` and `solve_sw_bw` drive them

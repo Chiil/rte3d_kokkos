@@ -93,12 +93,14 @@ namespace Raytracer_bw
         // Raytracer::bundle_lev_source).
         Array_2d<TF> lev_source;        // (nz+1, ncol)
 
-        // A lumped top cell is homogeneous instead, and stands in for air that is warm
-        // at its bottom and cold at its top, so what it sends down is not what it
-        // sends up: row 0 holds the source of its downward emission, which is what a
-        // ray travelling up sees, and row 1 the upward one. Equal when no split was
-        // given; not read when nothing was lumped.
-        Array_2d<TF> lump_source;       // (2, ncol)
+        // A lumped top cell has face sources of its own, a pair per direction, between
+        // which what it emits that way is linear in height as well: rows 0 and 1 the
+        // downward emission's bottom and top, which a ray travelling up sees, rows 2
+        // and 3 the upward's. With lump_dn and lump_up given, each pair is fitted to what
+        // the air lumped sends out of the face that direction leaves through
+        // (Lumped_cell::make); else all four are that air's optical-depth-weighted mean
+        // source. Not read when nothing was lumped.
+        Array_2d<TF> lump_source;       // (4, ncol)
         Array_1d<TF> sfc_source;        // (ncol) [W/m2/sr]
 
         static Scratch make(const Grid& grid);

@@ -130,7 +130,8 @@ void Raytracer_lw::init_python_bindings(py::module_& m)
         "column index i + j*nx; layers from nz-1 upward are lumped into the top cell, "
         "their emission included. lump_dn and lump_up, (ncol), are what that air "
         "emits down out of its bottom and up out of its top; given, the top cell "
-        "emits each hemisphere so as to reproduce them. sfc_source and sfc_emis are (ncol). Returns a dict "
+        "emits each hemisphere so as to reproduce them. sfc_source and sfc_emis are (ncol). "
+        "Returns a dict "
         "with the surface and top-of-domain fluxes, (ncol) each, and flux_net, the "
         "absorbed minus emitted flux per unit height, (nz, ncol).");
 }

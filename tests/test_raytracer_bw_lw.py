@@ -55,9 +55,10 @@ def binomial_tol(p, n, scale, nsigma=5.0):
     return nsigma*scale*np.sqrt(max(p*(1.0 - p), 1e-12)/n)
 
 
-def exp_int_3(x, n=200000):
+def exp_int(order, x, n=200000):
+    """E_n(x) = int_0^1 mu^(n-2)*exp(-x/mu) dmu, by the midpoint rule."""
     mu = (np.arange(n) + 0.5)/n
-    return float((mu*np.exp(-x/mu)).sum()/n)
+    return float((mu**(order - 2)*np.exp(-x/mu)).sum()/n)
 
 
 def test_a_transparent_atmosphere_shows_the_surface(rte3d):
@@ -205,27 +206,50 @@ def test_layers_above_the_box_are_lumped_into_its_top_cell(rte3d):
 
 def test_the_split_lumped_cell_shows_each_direction_its_own_source(rte3d):
     # Transparent box, black cold floor, and all the absorption in the lumped layers.
-    # Looking up into them shows the source that gets lump_dn out of the slab; looking
-    # down, the one that gets lump_up out.
+    # With lump_dn and lump_up, each direction the cell emits in has a source linear in
+    # height, fitted to two moments of what the lumped layers send out of the face it
+    # leaves through and scaled to send lump_dn or lump_up. The layers here are linear
+    # in optical depth, so each fit is their own source, scaled. The fluxes are put off
+    # theirs by five percent, so that the two directions differ: a vertical ray into
+    # the cell sees the source of the face it enters through, weighted down the slab,
+    # b_near*(1 - exp(-tau)) + (b_far - b_near)*(1 - exp(-tau)*(1 + tau))/tau.
     nlay, ppp = 20, 4096
     tau = uniform(1e-12, nlay)
     tau[NZ - 1:, :] = 0.25
     tau_sum = 0.25*(nlay - NZ + 1)
-    esc = 1.0 - 2.0*exp_int_3(tau_sum)
-    lump_dn, lump_up = 180.0, 60.0
-    b_dn = lump_dn/(np.pi*esc)
-    b_up = lump_up/(np.pi*esc)
+    src_1d = np.linspace(130.0, 40.0, nlay + 1)
+    src = src_1d[:, None]*np.ones((nlay + 1, NCOL))
+    b_bot, b_top = src_1d[NZ - 1], src_1d[-1]
+
+    # The layers' own fluxes, out of a slab linear in optical depth between b_bot and
+    # b_top: pi*(a*b_near + c*(b_far - b_near)) out of each face.
+    e3, e4 = exp_int(3, tau_sum), exp_int(4, tau_sum)
+    a = 1.0 - 2.0*e3
+    c = 2.0*(1.0/3.0 - e4 - tau_sum*e3)/tau_sum
+    lump_dn = 1.05*np.pi*(a*b_bot + c*(b_top - b_bot))
+    lump_up = 0.95*np.pi*(a*b_top + c*(b_bot - b_top))
+
+    # Each direction's pair: the downward emission's 1.05 times the layers' sources,
+    # the upward's 0.95 times.
+    bot_dn, top_dn = 1.05*b_bot, 1.05*b_top
+    bot_up, top_up = 0.95*b_bot, 0.95*b_top
+
+    def seen(b_near, b_far):
+        return (b_near*(1.0 - np.exp(-tau_sum))
+                + (b_far - b_near)*(1.0 - np.exp(-tau_sum)*(1.0 + tau_sum))/tau_sum)
 
     common = dict(lump_dn=np.full(NCOL, lump_dn), lump_up=np.full(NCOL, lump_up), ppp=ppp)
-    src = uniform(B, nlay + 1)
-
-    look_down = trace(rte3d, toa_camera(rte3d, 1.0), tau, src, **common)
     p = 1.0 - np.exp(-tau_sum)
-    assert abs(look_down.mean() - b_up*p) < binomial_tol(p, NCOL*ppp, b_up)
+    b_max = max(bot_dn, top_dn, bot_up, top_up)
 
+    # Looking down into it sees the upward emission, entering through the top.
+    look_down = trace(rte3d, toa_camera(rte3d, 1.0), tau, src, **common)
+    assert abs(look_down.mean() - seen(top_up, bot_up)) < binomial_tol(p, NCOL*ppp, b_max)
+
+    # Looking up, the downward emission, entering through the bottom.
     up_cam = rte3d.Camera('rectangular', 8, 8, position=(400., 400., 10.), pitch=-90., fov=1.)
     look_up = trace(rte3d, up_cam, tau, src, **common)
-    assert abs(look_up.mean() - b_dn*p) < binomial_tol(p, NCOL*ppp, b_dn)
+    assert abs(look_up.mean() - seen(bot_dn, top_dn)) < binomial_tol(p, NCOL*ppp, b_max)
 
 
 def test_a_camera_above_the_box_sees_what_the_toa_camera_sees(rte3d):

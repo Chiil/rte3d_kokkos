@@ -3,7 +3,7 @@
 #include <stdexcept>
 #include <tuple>
 
-#include "exp_int.h"
+#include "lumped_cell.h"
 #include "raytracer.h"
 #include "raytracer_lw.h"
 #include "raytracer_lw_kernels.h"
@@ -82,61 +82,40 @@ namespace
         // temperature varies over the layers that were lumped, and it is the product
         // that is summed, not the factors.
         //
-        // That sum is right for the total but not for where it goes. The lumped cell
-        // is homogeneous, so it sends as much down as up, where the air it stands in
-        // for sends down what its warm bottom emits and up what its cold top emits.
-        // Given what that air emits out of each face, lump_dn and lump_up, the cell
-        // radiates each hemisphere at the source that gets that flux out: a
-        // homogeneous slab of absorption optical depth tau emitting 2*pi*tau*B into a
-        // hemisphere lets pi*B*(1 - 2*E3(tau)) of it out of the face on that side, so
-        // it has to emit 2*tau/(1 - 2*E3(tau)) times the flux. reset_photon picks the
-        // hemisphere by lump_frac_dn.
+        // That sum is right for the total but not for where it goes. A homogeneous
+        // cell sends as much down as up, where the air it stands in for sends down what
+        // its warm bottom emits and up what its cold top emits. Given what that air
+        // emits out of each face, lump_dn and lump_up, the cell emits each hemisphere
+        // from a source of its own instead, linear in height and fitted to what that
+        // air sends out of the face the hemisphere leaves through (Lumped_cell::make).
+        // A hemisphere of a slab of absorption optical depth tau with its source
+        // linear between b_lo and b_hi gets pi*tau*(b_lo + b_hi) of its emission, and
+        // reset_photon picks the hemisphere by lump_frac_dn.
         const int ktod = nz - 1;
         const bool split = lump_dn.size() > 0;
 
         parallel_for_1d("rt_lw_emission_tod", 0, ncol,
             KOKKOS_LAMBDA(const int icol)
             {
-                TF tau_sum = TF(0.);
-                TF power = TF(0.);
-                for (int k=ktod; k<nlay; ++k)
-                {
-                    const int ilay = layer_of(k, nlay, top_at_1);
-                    const TF t = tau_abs(tau_gas, ssa_gas, tau_cld, ssa_cld, clouds, cld_scatters, ilay, icol);
-                    tau_sum += t;
-                    power += t*mean_source(lev_source, ilay, icol);
-                }
+                const Lumped_cell::Lump l = Lumped_cell::make(
+                        tau_gas, ssa_gas, tau_cld, ssa_cld, clouds, cld_scatters,
+                        lev_source, lump_dn, lump_up, nz, nlay, top_at_1, icol);
 
-                // The source of each hemisphere, for net exchange: the mean, or with a
-                // split the one that gets each flux out, pi*B*(1 - 2*E3(tau)).
-                const TF b_mean = tau_sum > TF(0.)
-                        ? power/tau_sum
-                        : mean_source(lev_source, layer_of(ktod, nlay, top_at_1), icol);
-                lump_source(0, c0 + icol) = b_mean;
-                lump_source(1, c0 + icol) = b_mean;
+                for (int i=0; i<4; ++i)
+                    lump_source(i, c0 + icol) = l.b[i];
 
                 if (!split)
                 {
-                    emission(ktod + 1, c0 + icol) = TF(4.*M_PI)*power;
+                    emission(ktod + 1, c0 + icol) = TF(4.*M_PI)*l.power;
+                    lump_frac_dn(c0 + icol) = TF(0.5);
                     return;
                 }
 
-                // Tends to one as the slab thins, where 1 - 2*E3 tends to 2*tau.
-                const TF esc = Exp_int::one_minus_2_exp_int_3(tau_sum);
-                const TF gain = esc > TF(0.) ? TF(2.)*tau_sum/esc : TF(1.);
-
-                const TF p_dn = gain*lump_dn(icol);
-                const TF p_up = gain*lump_up(icol);
+                const TF p_dn = TF(M_PI)*l.tau*(l.b[0] + l.b[1]);
+                const TF p_up = TF(M_PI)*l.tau*(l.b[2] + l.b[3]);
                 const TF p = p_dn + p_up;
-
                 emission(ktod + 1, c0 + icol) = p;
                 lump_frac_dn(c0 + icol) = p > TF(0.) ? p_dn/p : TF(0.5);
-
-                if (esc > TF(0.))
-                {
-                    lump_source(0, c0 + icol) = lump_dn(icol)/(TF(M_PI)*esc);
-                    lump_source(1, c0 + icol) = lump_up(icol)/(TF(M_PI)*esc);
-                }
             });
     }
 
@@ -279,7 +258,7 @@ Raytracer_lw::Scratch Raytracer_lw::Scratch::make(const Grid& grid)
     s.cdf = Array_1d<double>(Kokkos::view_alloc("rt_lw_cdf", no_init),
                              std::size_t(grid.nz + 2)*ncol);
     s.lump_frac_dn = Array_1d<TF>(Kokkos::view_alloc("rt_lw_lump_frac_dn", no_init), ncol);
-    s.lump_source = Array_2d<TF>(Kokkos::view_alloc("rt_lw_lump_source", no_init), 2, ncol);
+    s.lump_source = Array_2d<TF>(Kokkos::view_alloc("rt_lw_lump_source", no_init), 4, ncol);
     s.sfc_source = Array_1d<TF>(Kokkos::view_alloc("rt_lw_sfc_source", no_init), ncol);
     s.top_source = Array_1d<TF>(Kokkos::view_alloc("rt_lw_top_source", no_init), ncol);
     s.lev_source = Array_2d<TF>(Kokkos::view_alloc("rt_lw_lev_source", no_init), grid.nz + 1, ncol);
@@ -385,7 +364,7 @@ void Raytracer_lw::trace_rays(
            lev_source, sfc_source, sfc_emis, inc_dif, lump_dn, lump_up, scratch);
 
     trace_bundled(grid, top_at_1, nlay, independent_column, photons_per_pixel, igpt,
-                  sfc_emis, lump_dn.size() > 0, fluxes, scratch, seed);
+                  sfc_emis, fluxes, scratch, seed);
 }
 
 
@@ -435,7 +414,6 @@ void Raytracer_lw::trace_bundled(
         const int photons_per_pixel,
         const int igpt,
         const Array_map_1d<const TF>& sfc_emis,
-        const bool split,
         const Fluxes_lw& fluxes,
         const Scratch& scratch,
         const unsigned int seed)
@@ -476,11 +454,10 @@ void Raytracer_lw::trace_bundled(
     scene.k_null = Array_map_3d<const TF>(
             scratch.k_null.data(), grid.kn_z, grid.kn_y, grid.kn_x);
     scene.sfc_emis = sfc_emis;
-    if (split)
-        scene.lump_frac_dn = Array_map_1d<const TF>(scratch.lump_frac_dn.data(), ncol);
 
     scene.lev_source = Array_map_2d<const TF>(scratch.lev_source.data(), grid.nz + 1, ncol);
-    scene.lump_source = Array_map_2d<const TF>(scratch.lump_source.data(), 2, ncol);
+    scene.lump_source = Array_map_2d<const TF>(scratch.lump_source.data(), 4, ncol);
+    scene.lump_frac_dn = Array_map_1d<const TF>(scratch.lump_frac_dn.data(), ncol);
     scene.sfc_source = Array_map_1d<const TF>(scratch.sfc_source.data(), ncol);
     scene.top_source = Array_map_1d<const TF>(scratch.top_source.data(), ncol);
     scene.k_lin = lumped ? grid.nz - 1 : grid.nz;

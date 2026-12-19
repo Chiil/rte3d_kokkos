@@ -54,10 +54,13 @@ the time they leave it.
 In the longwave the lumped cell stands in for air 75 K warmer at its bottom than at its
 top, so one source will not do. With one, it sent 199.6 W/m2 down into the box where the
 air it stands in for sends 227.9, and the cells beneath it cooled far too hard, 33 K/day
-against 0.3 in the topmost one. It now emits down and up at separate sources, taken from a
-plane-parallel solve of that air per traced g-point, and sends 227.7 down against the
-two-stream's 227.9; the cooling profile follows the two-stream all the way up, and
-`plot_solvers.py` finds no cells to hatch.
+against 0.3 in the topmost one. It now emits down and up from sources of their own, each
+linear in height and fitted to what that air sends out of the face it leaves through,
+and scaled to a plane-parallel solve of that air per traced g-point. It sends 227.95 down
+against the two-stream's 227.85, and `plot_solvers.py` finds no cells to hatch. In the
+topmost few cells the tracer cools 0.1 to 0.17 K/day less than the two-stream does; that
+is the two-stream's, which cannot place grazing radiation in thin cells. Run without
+scattering against a 16-angle plane-parallel solve, the two agree there to 0.015 K/day.
 
 [`les_cloudfield.toml`](les_cloudfield.toml) carries the settings and,
 at length, what was checked against the reference and the two traps that

@@ -85,13 +85,15 @@ min-mfp-grid-ratio = 1.0
 
 # The 132 layers above the box are lumped into its top cell, as in the shortwave. That
 # air is 75 K warmer at its bottom than at its top, so the cell is told what a
-# plane-parallel solve of it emits out of each end and sends down and up exactly that.
-# With one source for both directions it used to send 199.6 W/m2 down into the box
-# where the air it stands in for sends 227.9, and the cells just beneath it cooled far
-# too hard, 33 K/day against 0.3 in the topmost one. Now it sends 227.7 down against the
-# two-stream's 227.9, the topmost cell cools at 0.07 K/day against 0.16, and the outgoing
-# longwave is 268.0 against 267.6. It costs one plane-parallel solve of the air above
-# per traced g-point.
+# plane-parallel solve of it emits out of each end and sends down and up exactly that,
+# each direction from a source linear in height fitted to that air. With one source for
+# both directions it used to send 199.6 W/m2 down into the box where the air it stands
+# in for sends 227.9, and the cells just beneath it cooled far too hard, 33 K/day against
+# 0.3 in the topmost one. Now it sends 227.95 down against the two-stream's 227.85, and
+# the outgoing longwave is 267.8 against 267.6. The topmost cell is at 0.01 K/day against
+# the two-stream's -0.16, which is the two-stream's error in thin cells: without
+# scattering, against a 16-angle solve, the top five cells agree to 0.015 K/day. It
+# costs one plane-parallel solve of the air above per traced g-point.
 
 # Verified against rte-rrtmgp-cpp's test_rte_rrtmgp_rt on this field, same 128
 # g-points, same photon budget, with the atmosphere truncated to the 200 resolved

@@ -39,8 +39,8 @@
 // Reciprocity is what the factor rests on, and the lumped top cell does not emit
 // isotropically. It holds all the same with a source per direction: a photon absorbed
 // there while travelling up is the reverse of one the cell emits down, so it is
-// scored against the cell's downward source, and one travelling down against its
-// upward one.
+// scored against the cell's downward source where it is absorbed, and one travelling
+// down against its upward one.
 //
 // Aerosols and the Mie phase function are left out, as in the shortwave tracer.
 namespace Raytracer_lw
@@ -102,14 +102,18 @@ namespace Raytracer_lw
         // cell's emission varies linearly between. See Raytracer::bundle_lev_source.
         Array_2d<TF> lev_source;        // (nz+1, ncol)
 
-        // The share of the lumped top cell's emission that goes into the downward
-        // hemisphere, when the caller gives what the air above emits out of each face.
+        // A lumped top cell's own face sources, a pair per direction between which
+        // what it emits that way is linear in height: rows 0 and 1 the downward
+        // emission's bottom and top, rows 2 and 3 the upward's, each pair fitted to what
+        // the air above emits out of the face its direction leaves through, when the
+        // caller gives that (Lumped_cell::make); else all that air's
+        // optical-depth-weighted mean source. And the share of its emission that goes
+        // down.
+        Array_2d<TF> lump_source;       // (4, ncol)
         Array_1d<TF> lump_frac_dn;      // (ncol)
 
-        // The sources net exchange weighs a path's two ends by: the lumped top cell's
-        // downward (row 0) and upward (row 1) one, equal when it emits isotropically,
-        // the surface's, and the top boundary's, inc_dif/pi.
-        Array_2d<TF> lump_source;       // (2, ncol)
+        // The other sources net exchange weighs a path's two ends by: the surface's,
+        // and the top boundary's, inc_dif/pi.
         Array_1d<TF> sfc_source;        // (ncol)
         Array_1d<TF> top_source;        // (ncol)
 
@@ -148,11 +152,11 @@ namespace Raytracer_lw
     //
     // lump_dn and lump_up, (ncol) each and both empty or both given, are what the air
     // lumped into the top cell emits down out of its bottom and up out of its top
-    // [W/m2]. A homogeneous cell cannot get both from one source -- the air above is
-    // warm at the bottom and cold at the top, so it sends far more down than up -- so
-    // with them the cell emits each hemisphere at the source that gets its own flux
-    // out. Without them it emits isotropically at the optical-depth-weighted source.
-    // Only for a lumped box, nlay > nz.
+    // [W/m2]. A cell at one source cannot get both -- the air above is warm at the
+    // bottom and cold at the top, so it sends far more down than up -- so with them the
+    // cell emits each hemisphere from a source linear in height, fitted to what the air
+    // sends out of the face it leaves through (Lumped_cell::make). Without them it is
+    // the optical-depth-weighted source throughout. Only for a lumped box, nlay > nz.
     //
     // photons_per_pixel is per g-point: the trace shoots photons_per_pixel*nx*ny of
     // them, spread over the emitters rather than over the pixels. independent_column
@@ -184,8 +188,7 @@ namespace Raytracer_lw
     // (nlay, ncol) and (ncol) inputs are then those of ncol_blk columns from column c0
     // of the box on, possibly in arrays wider than that; ncol_blk -1 is every column
     // of the box. trace_bundled then traces the g-point once every block is in;
-    // sfc_emis is the whole box's there, and split says whether lump_dn and lump_up
-    // were given.
+    // sfc_emis is the whole box's there.
     void bundle(
             const Grid& grid,
             const bool top_at_1,
@@ -213,7 +216,6 @@ namespace Raytracer_lw
             const int photons_per_pixel,
             const int igpt,
             const Array_map_1d<const TF>& sfc_emis,    // (ncol)
-            const bool split,
             const Fluxes_lw& fluxes,
             const Scratch& scratch,
             const unsigned int seed = 0);

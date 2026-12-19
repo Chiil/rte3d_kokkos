@@ -19,6 +19,7 @@ namespace Rt_lw_kernels
 {
     using namespace Rt_common;
     using Raytracer::linear_source_fraction;
+    using Raytracer::face_sources;
 
 
     // Which of the three kinds of source emitted a photon. The slot it was drawn from
@@ -48,20 +49,17 @@ namespace Rt_lw_kernels
         Array_map_3d<const TF> k_null;            // (kn_z, kn_y, kn_x) [1/m]
         Array_map_1d<const TF> sfc_emis;          // (ncol)
 
-        // The share of the lumped top cell's emission that goes down; empty when the
-        // cell emits isotropically. See Raytracer_lw::trace_rays.
-        Array_map_1d<const TF> lump_frac_dn;      // (ncol), may be empty
-
         // The source at the cell faces, from the surface up, and how many cells from
-        // the bottom take their source as linear between them: all of them, or all but
-        // a lumped top cell, which is homogeneous.
+        // the bottom take it from there: all of them, or all but a lumped top cell,
+        // whose own face sources, one pair per direction, are in lump_source (see
+        // Raytracer::face_sources), and which sends lump_frac_dn of its emission down.
         Array_map_2d<const TF> lev_source;        // (nz+1, ncol)
+        Array_map_2d<const TF> lump_source;       // (4, ncol)
+        Array_map_1d<const TF> lump_frac_dn;      // (ncol)
         int k_lin = 0;
 
-        // The other sources net exchange weighs by: the lumped top cell's downward
-        // (row 0) and upward (row 1) one, the surface's and the top boundary's. See
-        // Raytracer_lw::Scratch.
-        Array_map_2d<const TF> lump_source;       // (2, ncol)
+        // The other sources net exchange weighs by: the surface's and the top
+        // boundary's. See Raytracer_lw::Scratch.
         Array_map_1d<const TF> sfc_source;        // (ncol)
         Array_map_1d<const TF> top_source;        // (ncol)
 
@@ -162,21 +160,20 @@ namespace Rt_lw_kernels
 
 
     // The source of cell k of column ij as an absorber, at height z, of a photon going
-    // up or down: linear between the faces, or in a lumped top cell the source of the
-    // emission that is this absorption's reverse -- its downward one for a photon
+    // up or down: linear between its faces' sources, in a lumped top cell those of the
+    // emission that is this absorption's reverse -- the downward one for a photon
     // travelling up.
     template<bool dz_constant>
     RTE3D_DEVICE_FUNCTION
     TF absorber_source(const Scene& s, const int k, const int ij, const TF z, const bool up)
     {
-        if (k >= s.k_lin)
-            return s.lump_source(up ? 0 : 1, ij);
+        TF b_lo, b_hi;
+        face_sources(s.lev_source, s.lump_source, s.k_lin, k, ij, up, b_lo, b_hi);
 
         const TF z_lo = s.z.face<dz_constant>(k);
         const TF z_hi = s.z.face<dz_constant>(k + 1);
         const TF f = Kokkos::min(TF(1.), Kokkos::max(TF(0.), (z - z_lo)/(z_hi - z_lo)));
-        const TF b_lo = s.lev_source(k, ij);
-        return b_lo + f*(s.lev_source(k + 1, ij) - b_lo);
+        return b_lo + f*(b_hi - b_lo);
     }
 
 
@@ -293,25 +290,26 @@ namespace Rt_lw_kernels
         }
         else
         {
+            // A lumped top cell emits each hemisphere from a source of its own, and
+            // sends lump_frac_dn of its emission down: the hemisphere comes first.
+            const bool lump = k >= s.k_lin;
+            const bool down = lump && rng() < s.lump_frac_dn(ij);
+
             // At a height drawn in proportion to the source there, which is linear
             // between the cell's faces. Kept below one, so that the photon does not
             // round onto the face above.
-            const TF f = k < s.k_lin
-                    ? Kokkos::min(linear_source_fraction(s.lev_source(k, ij), s.lev_source(k + 1, ij), rng()),
-                                  TF(1.) - eps())
-                    : rng();
+            TF b_lo, b_hi;
+            face_sources(s.lev_source, s.lump_source, s.k_lin, k, ij, down, b_lo, b_hi);
+            const TF f = Kokkos::min(linear_source_fraction(b_lo, b_hi, rng()), TF(1.) - eps());
 
             if constexpr (dz_constant)
                 photon.position.z = (k + f)*s.z.d;
             else
                 photon.position.z = s.z.lev(k) + f*(s.z.lev(k + 1) - s.z.lev(k));
 
-            // Isotropic, so the cosine is uniform rather than square-rooted. The
-            // lumped top cell, given its two hemispheres' shares, is isotropic within
-            // each: pick the hemisphere, then a cosine uniform in it.
-            const bool split = s.lump_frac_dn.size() > 0 && k == s.grid_cells.z - 1;
-            const TF mu = !split ? TF(2.)*rng() - TF(1.)
-                    : (rng() < s.lump_frac_dn(ij) ? -rng() : rng());
+            // Isotropic, so the cosine is uniform rather than square-rooted; in the
+            // lumped cell uniform within the hemisphere drawn.
+            const TF mu = !lump ? TF(2.)*rng() - TF(1.) : (down ? -rng() : rng());
             const TF azimuth = TF(2.*M_PI)*rng();
             const TF sin_theta = Kokkos::sqrt(TF(1.) - mu*mu + eps());
 
@@ -322,11 +320,8 @@ namespace Rt_lw_kernels
             photon.source = Source::Atmosphere;
             photon.source_idx = k*ncol + ij;
 
-            // The source where it was emitted: of the lumped top cell's, the one of
-            // the hemisphere it went into.
-            photon.b_emit = k < s.k_lin
-                    ? s.lev_source(k, ij) + f*(s.lev_source(k + 1, ij) - s.lev_source(k, ij))
-                    : s.lump_source(photon.direction.z < TF(0.) ? 0 : 1, ij);
+            // The source where it was emitted.
+            photon.b_emit = b_lo + f*(b_hi - b_lo);
         }
 
         photon.emitted = TF(0.);

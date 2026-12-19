@@ -1167,8 +1167,8 @@ int Solver::solve_lw_rt(
     const Flux_sink dn{state.flux_dn};
 
     // The air lumped into the box's top cell is warm at its bottom and cold at its
-    // top, and the tracer's homogeneous cell can only reproduce what it emits out of
-    // each end if it is told: so every traced g-point first solves that air on its
+    // top, and the tracer's lumped cell can only reproduce what it emits out of each
+    // end if it is told: so every traced g-point first solves that air on its
     // own, over a black surface that emits nothing, and hands the tracer the flux
     // leaving its bottom and its top. Without scattering that is exact, since what
     // the air emits does not depend on what passes through it; with scattering clouds
@@ -1261,7 +1261,7 @@ int Solver::solve_lw_rt(
             Raytracer_lw::trace_bundled(
                     grid, top_at_1, nlay, independent_column, photons_per_pixel, igpt,
                     blocks.single() ? sfc_emis_gpt(igpt) : sfc_emis_box(igpt),
-                    lump.lumped, fluxes, scratch, seed);
+                    fluxes, scratch, seed);
     }
 
     return traced;

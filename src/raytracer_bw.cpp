@@ -3,7 +3,7 @@
 #include <stdexcept>
 #include <string>
 
-#include "exp_int.h"
+#include "lumped_cell.h"
 #include "raytracer.h"
 #include "raytracer_bw.h"
 #include "raytracer_bw_kernels.h"
@@ -61,13 +61,11 @@ namespace
     // A cell emits k_abs*B per unit volume and solid angle, and the walk collects
     // k_abs/k_null of the source at each collision, so the source where it collides is
     // all it needs: the faces' sources, linear in height between them. The top cell,
-    // when it stands in for every layer above the box, is homogeneous instead: its
-    // source is the optical-depth-weighted mean of theirs, which makes its emission
-    // their summed emission. With lump_dn and lump_up given, each direction instead
-    // gets the source a homogeneous slab of the lumped absorption optical depth tau
-    // needs to send that flux out of the face on its side: such a slab at source B lets
-    // pi*B*(1 - 2*E3(tau)) out of each face. Raytracer_lw's bundle_emission splits
-    // the same cell's emission the same way.
+    // when it stands in for every layer above the box, has face sources of its own:
+    // all the optical-depth-weighted mean of the lumped layers' sources, which makes
+    // its emission their summed emission, or with lump_dn and lump_up given a pair per
+    // direction fitted to what those layers send out of the face it leaves through
+    // (Lumped_cell::make), as Raytracer_lw's bundle_emission fits the same cell.
     void bundle_source(
             const Grid& grid, const bool top_at_1, const int nlay,
             const Array_map_2d<const TF>& tau_gas,
@@ -85,47 +83,20 @@ namespace
             const int ncol)
     {
         const int nz = grid.nz;
-        const int ktop = nz - 1;
         const bool clouds = tau_cld.size() > 0;
         const bool cld_scatters = clouds && ssa_cld.size() > 0;
-        const bool split = lump_dn.size() > 0;
 
         Raytracer::bundle_lev_source(grid, top_at_1, nlay, lev_source, lev_box, c0, ncol);
 
         parallel_for_1d("rt_bw_lw_source_top", 0, ncol,
             KOKKOS_LAMBDA(const int icol)
             {
-                TF tau_sum = TF(0.);
-                TF power = TF(0.);
-                for (int k=ktop; k<nlay; ++k)
-                {
-                    const int ilay = layer_of(k, nlay, top_at_1);
-                    const TF t = tau_abs(tau_gas, ssa_gas, tau_cld, ssa_cld, clouds, cld_scatters, ilay, icol);
-                    tau_sum += t;
-                    power += t*Raytracer::mean_source(lev_source, ilay, icol);
-                }
+                const Lumped_cell::Lump l = Lumped_cell::make(
+                        tau_gas, ssa_gas, tau_cld, ssa_cld, clouds, cld_scatters,
+                        lev_source, lump_dn, lump_up, nz, nlay, top_at_1, icol);
 
-                // A cell that absorbs nothing emits nothing whatever its source; the
-                // bottom layer's is as good as any.
-                const TF b_mean = tau_sum > TF(0.)
-                        ? power/tau_sum
-                        : Raytracer::mean_source(lev_source, layer_of(ktop, nlay, top_at_1), icol);
-
-                TF b_dn = b_mean;
-                TF b_up = b_mean;
-
-                if (split)
-                {
-                    const TF esc = Exp_int::one_minus_2_exp_int_3(tau_sum);
-                    if (esc > TF(0.))
-                    {
-                        b_dn = lump_dn(icol)/(TF(M_PI)*esc);
-                        b_up = lump_up(icol)/(TF(M_PI)*esc);
-                    }
-                }
-
-                lump_source(0, c0 + icol) = b_dn;
-                lump_source(1, c0 + icol) = b_up;
+                for (int i=0; i<4; ++i)
+                    lump_source(i, c0 + icol) = l.b[i];
                 source_sfc(c0 + icol) = sfc_source(icol);
             });
     }
@@ -246,7 +217,7 @@ Raytracer_bw::Scratch Raytracer_bw::Scratch::make(const Grid& grid)
     s.k_null = Array_3d<TF>(Kokkos::view_alloc("rt_bw_k_null", no_init),
                             grid.kn_z, grid.kn_y, grid.kn_x);
     s.lev_source = Array_2d<TF>(Kokkos::view_alloc("rt_bw_lev_source", no_init), grid.nz + 1, ncol);
-    s.lump_source = Array_2d<TF>(Kokkos::view_alloc("rt_bw_lump_source", no_init), 2, ncol);
+    s.lump_source = Array_2d<TF>(Kokkos::view_alloc("rt_bw_lump_source", no_init), 4, ncol);
     s.sfc_source = Array_1d<TF>(Kokkos::view_alloc("rt_bw_sfc_source", no_init), ncol);
 
     return s;
@@ -308,7 +279,7 @@ void Raytracer_bw::trace_bundled_lw(
     Rt_bw_kernels::Scene_lw scene;
     scene.g = make_geometry(grid, scratch);
     scene.lev_source = Array_map_2d<const TF>(scratch.lev_source.data(), grid.nz + 1, grid.ncol());
-    scene.lump_source = Array_map_2d<const TF>(scratch.lump_source.data(), 2, grid.ncol());
+    scene.lump_source = Array_map_2d<const TF>(scratch.lump_source.data(), 4, grid.ncol());
     scene.k_lin = nlay > grid.nz ? grid.nz - 1 : grid.nz;
     scene.sfc_source = Array_map_1d<const TF>(scratch.sfc_source.data(), grid.ncol());
     scene.sfc_emis = sfc_emis;

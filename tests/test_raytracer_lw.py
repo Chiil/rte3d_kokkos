@@ -351,21 +351,38 @@ def layer_fluxes(tau, b_bot, b_top):
     return dn, up
 
 
-def test_the_lumped_cell_sends_down_what_the_air_above_does(rte3d):
+@pytest.mark.parametrize('scale', [None, 4.0, -4.0])
+def test_the_lumped_cell_sends_down_what_the_air_above_does(rte3d, scale):
     """With a temperature gradient above the box, the lump needs a source per direction.
 
     The air above the box is warm at the bottom and cold at the top. Lumped into one
-    homogeneous cell at its optical-depth-weighted source it sends too little down and
-    too much up. Told what that air emits out of each end, the cell emits each
-    hemisphere at the source that gets exactly that out -- and since a non-scattering
-    slab transmits what enters it by its total optical depth alone, however that is
-    spread over it, the whole column is then exact: the flux into the box, the
-    outgoing longwave, and the flux at the surface.
+    cell at its optical-depth-weighted source it sends too little down and too much
+    up. Told what that air emits out of each end, the cell emits each hemisphere from
+    a source linear in height fitted to two moments of what the air sends out of the
+    face it leaves through: the flux, and the radiance averaged over the cosine, which
+    weights grazing angles and sets what the cells beyond absorb. The air here is
+    linear in optical depth, so each fit is that air itself, and the whole column is
+    exact: the flux into the box, the outgoing longwave, the flux at the surface, and
+    where in the box what comes down is absorbed.
+
+    A source per hemisphere constant in height got the first and not the second: the
+    four cells under the lump cooled 4 percent too much, and 0.5 percent too much
+    reached the surface.
+
+    With scale, the lumped air's optical depth falls off with height over that many
+    layers, or with a negative one grows, and its source is no longer linear in optical
+    depth, so the fits are no longer exact but within half a percent in the cells
+    beneath. Growing with height is the case that sinks a source taken from the face
+    itself: the warm bottom of the lump is nearly transparent, so grazing rays come
+    from higher up, and a lump anchored at the bottom's source sent a third too little
+    into the cell beneath.
     """
     nlump = 24
     nlay = NZ + nlump
 
-    tau_1d = np.concatenate([np.full(NZ - 1, 0.05), np.full(nlump + 1, 0.1)])
+    tau_lump = np.full(nlump + 1, 0.1) if scale is None else np.exp(-np.arange(nlump + 1)/scale)
+    tau_lump *= 2.5/tau_lump.sum()
+    tau_1d = np.concatenate([np.full(NZ - 1, 0.05), tau_lump])
     src_1d = np.linspace(120., 30., nlay + 1)
     tau = tau_1d[:, None]*np.ones((nlay, NCOL))
     lev_source = src_1d[:, None]*np.ones((nlay + 1, NCOL))
@@ -380,19 +397,38 @@ def test_the_lumped_cell_sends_down_what_the_air_above_does(rte3d):
 
     assert split['tod_dn'].mean() == pytest.approx(lump_dn, rel=0.01)
     assert split['toa_up'].mean() == pytest.approx(toa_up, rel=0.01)
-    assert split['sfc_dn'].mean() == pytest.approx(sfc_dn, rel=0.01)
+    assert split['sfc_dn'].mean() == pytest.approx(sfc_dn, rel=0.006)
 
-    # And what the lumped cell absorbs, which net exchange scores against the source
-    # of the reverse of each absorption: the cell's downward source for what arrives
-    # from below. Against its upward one it comes out a third short. What enters from
-    # below is what the resolved layers send up, over a black floor that emits nothing;
-    # what leaves is lump_dn and toa_up. Five standard deviations of the noise.
+    # What the lumped cell absorbs, which net exchange scores against the source of
+    # the reverse of each absorption: the cell's downward one for what arrives from
+    # below. What enters from below is what the resolved layers send up over a black
+    # floor that emits nothing; what leaves is lump_dn and toa_up. Exact whatever the
+    # profile, since a non-scattering slab absorbs what enters it by its optical depth
+    # alone. Absolute, as the lump growing with height absorbs a quarter of what the
+    # others do with as much noise: four standard deviations or more.
     _, from_below = layer_fluxes(tau_1d[:NZ - 1], src_1d[:NZ - 1], src_1d[1:NZ])
     assert (split['flux_net'][-1]*DZ).mean() == pytest.approx(
-        from_below - lump_dn - toa_up, rel=0.015)
+        from_below - lump_dn - toa_up, abs=2.5)
 
-    # The isotropic cell is materially off in both directions, which is what the two
-    # fluxes are for.
+    # And what the four cells beneath it absorb, from the exact fluxes at their faces:
+    # what comes up from below over the black floor, and what comes down from all
+    # above. Four and a half standard deviations; a source per hemisphere constant in
+    # height is thirteen off.
+    def up_at(k):
+        return layer_fluxes(tau_1d[:k], src_1d[:k], src_1d[1:k + 1])[1]
+
+    def dn_at(k):
+        return layer_fluxes(tau_1d[k:], src_1d[k:-1], src_1d[k + 1:])[0]
+
+    k0, k1 = NZ - 5, NZ - 1
+    net_top4 = up_at(k0) - up_at(k1) + dn_at(k1) - dn_at(k0)
+    assert (split['flux_net'][k0:k1]*DZ).sum(axis=0).mean() == pytest.approx(net_top4, rel=0.015)
+
+    if scale is not None:
+        return
+
+    # The cell at one source is materially off in both directions, which is what the
+    # two fluxes are for.
     iso = trace(*args, ppp=32768, independent_column=True)
     assert iso['tod_dn'].mean() < 0.95*lump_dn
     assert iso['toa_up'].mean() > 1.05*toa_up
