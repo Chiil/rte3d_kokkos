@@ -26,7 +26,7 @@ from common import DATA, Timer  # noqa: E402
 import rte3d  # noqa: E402
 from rte3d.case import (gpoint_bands, make_camera, make_gas_concs,  # noqa: E402
                         read_case, solve_lw, solve_lw_bw, solve_lw_rt, solve_sw,
-                        solve_sw_bw, solve_sw_bw_xyz, solve_sw_rt)
+                        solve_sw_bw, solve_sw_bw_xyz, solve_sw_rt, window_bands)
 from rte3d.kdist import read_cloud_optics, read_kdist  # noqa: E402
 
 SWITCHES = dict(longwave=True, shortwave=True, cloud_optics=False,
@@ -42,7 +42,7 @@ SHORTWAVE = dict(plane_parallel=True, raytracing=False,
 # without it clouds absorb and emit but do not deflect a photon.
 LONGWAVE = dict(plane_parallel=True, raytracing=False,
                 photons_per_pixel=256, independent_column=False, scattering=False,
-                min_mfp_grid_ratio=0.0, camera=False)
+                min_mfp_grid_ratio=0.0, camera=False, camera_window=[])
 
 # The camera the backward tracer takes its images with, when either band asks for one
 # with camera = true. See rte3d.Camera for what each key means.
@@ -164,10 +164,17 @@ def run_band(band, atm, switches, files, shortwave, longwave, camera,
                       f'plane-parallel')
 
         if longwave['camera']:
+            bands = ()
+            if longwave['camera_window']:
+                bands, wavenumbers = window_bands(f['band_lims_wavenum'],
+                                                  longwave['camera_window'])
+                camera['lw_wavenumbers'] = list(wavenumbers)
+                print(f'lw camera                    bands {bands}, '
+                      f'{wavenumbers[0]:g} to {wavenumbers[1]:g} cm-1')
             images.update(take_image('lw', lambda cam: solve_lw_bw(
                 rte3d, kdist, gas_concs, atm, gpt_band, cam, cloud_optics,
                 camera['photons_per_pixel'], longwave['scattering'],
-                switches['delta_cloud']), camera, kdist))
+                switches['delta_cloud'], bands), camera, kdist))
     else:
         if shortwave['plane_parallel']:
             out = timer.run(lambda: solve_sw(rte3d, kdist, gas_concs, atm, gpt_band,
@@ -264,7 +271,7 @@ def write_output(path, atm, results, rt_results, nbnd, images=None, camera=None)
     attrs = {}
     if images and camera:
         attrs = {f'camera_{key}': (np.asarray(value, dtype=np.float64)
-                                   if key == 'position' else value)
+                                   if isinstance(value, list) else value)
                  for key, value in camera.items()}
 
     xr.Dataset(variables, attrs=attrs).to_netcdf(path)

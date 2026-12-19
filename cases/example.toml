@@ -70,6 +70,11 @@ min-mfp-grid-ratio = 0.0
 # A radiance image from the backward ray tracer, written as lw_radiance.
 camera = false
 
+# The wavelengths in micron the image looks through, as a thermal camera looks
+# through the atmospheric window: only the bands lying wholly within them are traced.
+# [8.0, 14.0] takes the three from 820 to 1180 cm-1. Empty traces the whole spectrum.
+camera-window = []
+
 [camera]
 # The camera of the backward tracer, used by whichever band has camera = true.
 # type is "toa" -- parallel rays down from the top of the box, a pixel per patch of

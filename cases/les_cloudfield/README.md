@@ -88,8 +88,10 @@ The output holds `sw_radiance` and `lw_radiance`, radiance images in W/m2/sr, an
 `xyz`, the true colour as CIE X, Y and Z, on the camera's own `(cam_y, cam_x)` pixels,
 with the camera's settings as attributes.
 
-`plot_backward.py` draws them side by side in `les_backward.png`: the longwave as a
-thermal camera would show it, as brightness temperature on the inferno scale, and the
+The longwave image looks through the 8 to 14 micron window, as a thermal camera does,
+so that the surface and the cloud bases show through the air. `plot_backward.py` draws
+them side by side in `les_backward.png`: the longwave as a thermal camera would show
+it, as the brightness temperature of that window on the inferno scale, and the
 shortwave in true colour, tone-mapped so that sunlit cloud and clear sky both show. A
 rectangular camera's image is drawn as the picture it is; a fisheye's, whose columns
 are the zenith angle and rows the azimuth, is drawn in polar coordinates, the camera's

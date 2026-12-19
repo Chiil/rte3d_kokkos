@@ -365,11 +365,12 @@ def make_camera(rte3d, settings):
 
 
 def solve_lw_bw(rte3d, kdist, gas_concs, atm, gpt_band, camera, cloud_optics=None,
-                photons_per_pixel=64, scattering=False, delta_cloud=False):
+                photons_per_pixel=64, scattering=False, delta_cloud=False, bands=()):
     """A longwave radiance image of the case from camera, by the backward tracer.
 
     The scene is solve_lw_rt's: the same gas optics, clouds and lumped top cell.
-    Returns lw_radiance, (camera.ny, camera.nx) in W/m2/sr, summed over the spectrum.
+    Returns lw_radiance, (camera.ny, camera.nx) in W/m2/sr, summed over the spectrum,
+    or over the 0-based bands given; window_bands picks those of a wavelength range.
     """
     require_grid(atm)
 
@@ -381,7 +382,25 @@ def solve_lw_bw(rte3d, kdist, gas_concs, atm, gpt_band, camera, cloud_optics=Non
         weights=np.array([1.0]),
         camera=camera, scattering=scattering,
         photons_per_pixel=photons_per_pixel, delta_cloud=delta_cloud,
+        bands=[int(b) for b in bands],
         col_dry=atm.get('col_dry'), **atm['grid'], **cloud_args(cloud_optics, atm))
+
+
+def window_bands(band_lims_wavenum, wavelengths):
+    """The 0-based bands lying wholly inside a wavelength range in micron, and the
+    wavenumbers they span [cm-1]. For 8 to 14 micron, the window a thermal camera
+    looks through, that is 820 to 1180 cm-1 in RRTMGP's longwave bands."""
+    lo, hi = sorted(float(w) for w in wavelengths)
+    if lo <= 0.0:
+        raise ValueError('The window\'s wavelengths have to be positive')
+
+    wn_lo, wn_hi = 1e4/hi, 1e4/lo
+    lims = np.sort(np.asarray(band_lims_wavenum, dtype=np.float64), axis=1)
+    bands = [i for i, (a, b) in enumerate(lims) if a >= wn_lo and b <= wn_hi]
+    if not bands:
+        raise ValueError(f'No band lies wholly between {lo:g} and {hi:g} micron')
+
+    return bands, (float(lims[bands, 0].min()), float(lims[bands, 1].max()))
 
 
 def solve_sw_bw(rte3d, kdist, gas_concs, atm, gpt_band, camera, cloud_optics=None,

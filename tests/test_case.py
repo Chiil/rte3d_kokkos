@@ -417,6 +417,54 @@ def test_run_case_takes_camera_images(rte3d, tmp_path, monkeypatch):
     olr = float(out['lw_flux_up'][-1].mean())
     assert np.pi*float(out['lw_radiance'].mean()) == pytest.approx(olr, rel=0.3)
 
+    # The whole spectrum was traced, so no window is recorded.
+    assert 'camera_lw_wavenumbers' not in out.attrs
+
+
+@requires_data
+def test_run_case_takes_a_thermal_image_through_the_window(rte3d, tmp_path, monkeypatch):
+    """camera-window traces only the longwave bands within it, as a thermal camera
+    looks through the atmospheric window, and records the wavenumbers they span."""
+    import sys
+
+    import xarray as xr
+
+    make_input, run_case = case_scripts()
+
+    monkeypatch.chdir(tmp_path)
+    make_input.make_input('wincase_input.nc', nx=NX, ny=NY, nlay=NLAY)
+
+    settings = (
+        '[switches]\n'
+        'shortwave = false\n'
+        '\n'
+        '[files]\n'
+        'input = "wincase_input.nc"\n'
+        '\n'
+        '[longwave]\n'
+        'plane-parallel = false\n'
+        'camera = true\n'
+        '{window}'
+        '\n'
+        '[camera]\n'
+        'type = "toa"\n'
+        'nx = 4\n'
+        'ny = 3\n'
+        'pitch = 90.0\n'
+        'photons-per-pixel = 16\n')
+
+    images = {}
+    for name, window in (('whole', ''), ('window', 'camera-window = [8.0, 14.0]\n')):
+        (tmp_path/f'{name}.toml').write_text(settings.format(window=window))
+        monkeypatch.setattr(sys, 'argv', ['run_case.py', name])
+        assert run_case.main() == 0
+        images[name] = xr.open_dataset(tmp_path/f'{name}_output.nc')
+
+    out = images['window']
+    np.testing.assert_array_equal(out.attrs['camera_lw_wavenumbers'], [820.0, 1180.0])
+    assert np.all(out['lw_radiance'] > 0.0)
+    assert np.all(out['lw_radiance'] < images['whole']['lw_radiance'])
+
 
 def test_the_les_backward_case_shares_the_flux_case(rte3d):
     """les_cloudfield_backward.toml reads les_cloudfield's input and solves its scene:
@@ -479,6 +527,13 @@ def test_the_backward_plots_convert_as_they_say():
     # Brighter stays brighter, and nothing passes white.
     assert np.all(np.diff(rgb[0, :, 1]) > 0.0)
     assert rgb.max() <= 1.0
+
+    # Through a window, the temperature inverts the Planck function integrated over
+    # it, and comes back to the one it was made from.
+    window = (820.0, 1180.0)
+    radiance = plot_backward.band_radiance(t, window)
+    np.testing.assert_allclose(plot_backward.brightness_temperature(radiance, window), t,
+                               atol=0.01)
 
 
 @requires_data

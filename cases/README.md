@@ -136,7 +136,11 @@ explains:
 | `sw_radiance`, `lw_radiance` | `(cam_y, cam_x)` | radiance summed over the band, W/m2/sr |
 | `xyz` | `(xyz, cam_y, cam_x)` | true colour, CIE X, Y and Z |
 
-Row 0 of an image is the bottom of the picture. The output's attributes carry the
+`camera-window` in the `[longwave]` section, a wavelength range in micron, limits the
+longwave image to the bands within it, as a thermal camera sees through the atmospheric
+window: `[8.0, 14.0]` traces 820 to 1180 cm-1, and the output's
+`camera_lw_wavenumbers` attribute records the range. Row 0 of an image is the bottom of
+the picture. The output's attributes carry the
 camera's settings, `camera_type`, `camera_fov` and the rest, so that whatever draws the
 image knows a fisheye, whose columns are the zenith angle and rows the azimuth.
 

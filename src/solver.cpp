@@ -1360,11 +1360,24 @@ void Solver::solve_lw_bw(
         const bool scattering,
         const Array_2d<TF>& radiance,
         const unsigned int seed,
-        const int n_col_block)
+        const int n_col_block,
+        const std::vector<int>& bands)
 {
     const int ngpt = static_cast<int>(k.kmajor.extent(0));
     const int nlay = static_cast<int>(atm.play.extent(0));
     const int ncol = static_cast<int>(atm.play.extent(1));
+    const int nbnd = static_cast<int>(k.band_lims_gpt.extent(0));
+
+    // Which bands go into the image: all of them, or those asked for.
+    std::vector<bool> traced(nbnd, bands.empty());
+    for (const int ibnd : bands)
+    {
+        if (ibnd < 0 || ibnd >= nbnd)
+            throw std::invalid_argument(
+                    "Band " + std::to_string(ibnd) + " is not one of the "
+                    + std::to_string(nbnd) + " bands of the k-distribution");
+        traced[ibnd] = true;
+    }
 
     const Blocks blocks(ncol, n_col_block);
     const int nblk = blocks.nblk;
@@ -1396,6 +1409,9 @@ void Solver::solve_lw_bw(
 
     for (int igpt=0; igpt<ngpt; ++igpt)
     {
+        if (!traced[k.gpt_band_h(igpt)])
+            continue;
+
         for (int b=0; b<blocks.nblock; ++b)
         {
             const int c0 = blocks.c0(b);

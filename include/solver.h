@@ -1,5 +1,7 @@
 #pragma once
 
+#include <vector>
+
 #include "cloud_optics.h"
 #include "gas_concs.h"
 #include "gas_optics.h"
@@ -355,7 +357,8 @@ namespace Solver
     // is no min_mfp_grid_ratio. The air lumped into the top cell is solved
     // plane-parallel first, as solve_lw_rt does it, with secants and weights or with
     // the two-stream solver when scattering, and the cell shows each direction what
-    // that air sends that way.
+    // that air sends that way. bands, 0-based, limits the image to those bands, as a
+    // thermal camera looks through the atmospheric window only; empty traces them all.
     void solve_lw_bw(
             const Kdist_gas& k,
             const Gas_concs& gas_concs,
@@ -371,7 +374,8 @@ namespace Solver
             const bool scattering,
             const Array_2d<TF>& radiance,         // (camera.ny, camera.nx)
             const unsigned int seed = 0,
-            const int n_col_block = 0);
+            const int n_col_block = 0,
+            const std::vector<int>& bands = {});
 
     // True colour from the backward tracer, after solve_gpu_xyz in rte-rrtmgp-cpp:
     // X, Y and Z images of the box, (3, camera.ny, camera.nx), overwritten. Only the

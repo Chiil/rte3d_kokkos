@@ -9,12 +9,14 @@ Reads les_cloudfield_backward_output.nc and draws what its camera saw, side by s
     <stem>.png   the longwave image as a thermal camera would show it, and the
                  shortwave image in true colour
 
-The thermal image is the longwave radiance summed over the spectrum, shown as the
-temperature of the black body that would send that radiance, (pi L/sigma)^(1/4). That
-is not what a thermal camera reads: it looks through the 8 to 14 micron window, where
-the surface and the cloud bases show through, while the whole spectrum mixes in the
-air in between. The contrast is therefore lower, and the colour scale is stretched to
-the image's own range.
+The thermal image is the longwave radiance shown as the temperature of the black
+body that would send it. With camera-window set, as les_cloudfield_backward.toml sets
+it to 8 to 14 micron, the run traces only the bands in that window, as a thermal camera
+looks through it, and the temperature is that of the Planck function integrated over
+those bands; the surface and the cloud bases then show through the air. Without it the
+image is summed over the whole spectrum, (pi L/sigma)^(1/4), which mixes in the air in
+between and has far less contrast. The colour scale is stretched to the image's own
+range either way.
 
 The true colour image converts the CIE X, Y and Z of the run to sRGB. Sunlit cloud
 beside clear sky spans more brightness than a picture can show, so the image is
@@ -47,10 +49,27 @@ XYZ_TO_SRGB = np.array([[ 3.2406, -1.5372, -0.4986],
                         [ 0.0557, -0.2040,  1.0570]])
 
 
-def brightness_temperature(radiance):
-    """The temperature of the black body whose radiance, over the whole spectrum, is
-    this one [K]."""
-    return (np.pi*np.asarray(radiance, dtype=np.float64)/SIGMA)**0.25
+def band_radiance(t, wavenumbers, n=400):
+    """A black body's radiance between two wavenumbers [cm-1] at temperatures t
+    [W/m2/sr]."""
+    h, c, k_b = 6.62607015e-34, 299792458.0, 1.380649e-23
+    lo, hi = wavenumbers
+    nu = 100.0*(lo + (np.arange(n) + 0.5)*(hi - lo)/n)        # [1/m]
+    t = np.asarray(t, dtype=np.float64)[..., None]
+    planck = 2.0*h*c*c*nu**3/np.expm1(h*c*nu/(k_b*t))       # [W/m2/sr per 1/m]
+    return planck.sum(axis=-1)*100.0*(hi - lo)/n
+
+
+def brightness_temperature(radiance, wavenumbers=None):
+    """The temperature of the black body that sends this radiance [K]: over the whole
+    spectrum, (pi L/sigma)^(1/4), or between two wavenumbers [cm-1], by inverting the
+    Planck function integrated over them."""
+    radiance = np.asarray(radiance, dtype=np.float64)
+    if wavenumbers is None:
+        return (np.pi*radiance/SIGMA)**0.25
+
+    t = np.arange(100.0, 400.0, 0.01)
+    return np.interp(radiance, band_radiance(t, wavenumbers), t)
 
 
 def true_colour(xyz, key=0.25):
@@ -147,7 +166,14 @@ def main():
     fisheye = is_fisheye(d)
     fov = float(d.attrs.get('camera_fov', 180.0))
 
-    t_b = brightness_temperature(d['lw_radiance'])
+    wavenumbers = d.attrs.get('camera_lw_wavenumbers')
+    if wavenumbers is not None:
+        wavenumbers = tuple(float(w) for w in np.atleast_1d(wavenumbers))
+        spectrum = f'{1e4/wavenumbers[1]:.1f} to {1e4/wavenumbers[0]:.1f} micron'
+    else:
+        spectrum = 'whole spectrum'
+
+    t_b = brightness_temperature(d['lw_radiance'], wavenumbers)
     rgb = true_colour(d['xyz'])
 
     fig = plt.figure(figsize=(12.5, 5.6))
@@ -156,7 +182,7 @@ def main():
     lo, hi = np.percentile(t_b, [1.0, 99.0])
     mesh = show(ax_lw, t_b, fisheye, fov, cmap='inferno', vmin=lo, vmax=hi)
     fig.colorbar(mesh, ax=ax_lw, fraction=0.046, pad=0.04,
-                 label='brightness temperature, whole spectrum (K)')
+                 label=f'brightness temperature, {spectrum} (K)')
     ax_lw.set_title('Thermal')
 
     show(ax_sw, rgb, fisheye, fov)

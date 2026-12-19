@@ -31,14 +31,19 @@ camera = true
 camera-xyz = true
 
 [longwave]
-# lw_radiance, from the same camera. Every g-point is traced. The scene is the
-# flux case's, so the clouds scatter here as they do there, and the 132 layers above
-# the box are lumped into its top cell, which shows each direction what that air
-# sends that way.
+# lw_radiance, from the same camera. The scene is the flux case's, so the clouds
+# scatter here as they do there, and the 132 layers above the box are lumped into its
+# top cell, which shows each direction what that air sends that way.
 plane-parallel = false
 raytracing = false
 scattering = true
 camera = true
+
+# Look through the atmospheric window, as a thermal camera does: only the bands lying
+# wholly within 8 to 14 micron are traced, 820 to 1180 cm-1, so that the surface and
+# the cloud bases show through the air. plot_backward.py draws it as the brightness
+# temperature of that window. Leave it out for the whole spectrum.
+camera-window = [8.0, 14.0]
 
 [camera]
 # The camera of the reference's test.ini for this field: a rectangular camera at
