@@ -78,7 +78,21 @@ with the Fresnel reflectance, or as water with a Lambertian albedo on what enter
 
 `Solver::solve_lw_rt` drives the longwave tracer the same way. Its photons are emitted
 by every cell, the surface and the top boundary in proportion to the local source, and
-it scores absorption minus emission, the flux divergence. Within a cell the source is
+it scores absorption minus emission, the flux divergence, as net exchange (after
+rte-rrtmgp-cpp #86): each absorption deposits its weight times
+`(B_e - B_a)/(B_e + B_a)`, the emitter's and the absorber's source, and the emitter
+gives back the sum. That is the balance heuristic over a path and its reverse, so it is
+unbiased, and a path between two cells at nearly the same temperature scores nearly
+nothing rather than a large absorption and a large emission that cancel only in the
+mean. On the LES field at 256 photons per pixel it took the per-cell noise in the
+heating rate down 45-fold with `min_mfp_grid_ratio = 1`, and a thousandfold with every
+g-point traced, where the opaque g-points traded photons between cells at one
+temperature; the surface fluxes, which come out of the surface's own net exchange, 8-
+and 70-fold. The fluxes at the top do not gain: they exchange with cold space, where
+the factor is one, or are crossing counts. Reciprocity is what the factor rests on, and
+the lumped top cell emits each hemisphere at its own source; it holds with a source per
+direction, an absorption by the cell of a photon travelling up being scored against the
+cell's downward source, the one its reverse was emitted at. Within a cell the source is
 linear in height between the Planck sources at its faces (`lev_source`, after
 rte-rrtmgp-cpp #86): the cell emits at their mean, from a height drawn in proportion to
 the source there, and the backward tracer collects the source where its ray collides. In

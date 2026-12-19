@@ -17,12 +17,30 @@
 // absorption. So a photon launch has to draw an emitter out of (nz+2)*ncol of them,
 // which is what the cumulative distribution in Scratch is for.
 //
-// The second is what they score. A longwave photon deposits absorbed weight as it
-// walks, and when it terminates its *total* deposit is taken back off the cell that
-// emitted it. flux_net is therefore absorption minus emission -- the flux divergence,
-// which is what a longwave heating rate is built from -- and a photon reabsorbed in
-// its own cell contributes exactly zero rather than a large positive and a large
-// negative that only cancel in the mean.
+// The second is what they score: net exchange (De Lataillade et al., 2002; after
+// rte-rrtmgp-cpp #86). Wherever a photon is absorbed -- in a cell, at the surface, out
+// of the top -- it deposits not the weight absorbed but that weight times
+// (B_e - B_a)/(B_e + B_a), with B_e the source where it was emitted and B_a the
+// source of the absorber, and when it terminates its total deposit is taken back off
+// whatever emitted it. Each path then scores the net exchange between its two ends,
+// with the balance heuristic over the two directions it could have been sampled in
+// (Veach and Guibas, 1995): emission is drawn in proportion to the source, so the
+// reverse path is drawn in proportion to B_a, and the factor is what makes the pair
+// unbiased. flux_net is absorption minus emission, the flux divergence that a
+// longwave heating rate is built from, and between cells at nearly the same
+// temperature each path contributes nearly nothing, rather than a large absorption
+// and a large emission that only cancel in the mean.
+//
+// The surface and the top are absorbers like any other: a black top at the source
+// inc_dif/pi, and the surface at its own, absorbing its emissivity's share of what
+// arrives. Their fluxes come out of their net exchange: the surface's is
+// emis*(sfc_dn - pi*B_sfc), the top's toa_up - toa_dn.
+//
+// Reciprocity is what the factor rests on, and the lumped top cell does not emit
+// isotropically. It holds all the same with a source per direction: a photon absorbed
+// there while travelling up is the reverse of one the cell emits down, so it is
+// scored against the cell's downward source, and one travelling down against its
+// upward one.
 //
 // Aerosols and the Mie phase function are left out, as in the shortwave tracer.
 namespace Raytracer_lw
@@ -88,9 +106,19 @@ namespace Raytracer_lw
         // hemisphere, when the caller gives what the air above emits out of each face.
         Array_1d<TF> lump_frac_dn;      // (ncol)
 
-        // Photon counts, zeroed at the start of every trace.
-        Array_1d<Count> toa_dn, toa_up, tod_dn, tod_up, sfc_dn, sfc_up;   // (ncol)
-        Array_2d<Count> atmos;                                            // (nz, ncol)
+        // The sources net exchange weighs a path's two ends by: the lumped top cell's
+        // downward (row 0) and upward (row 1) one, equal when it emits isotropically,
+        // the surface's, and the top boundary's, inc_dif/pi.
+        Array_2d<TF> lump_source;       // (2, ncol)
+        Array_1d<TF> sfc_source;        // (ncol)
+        Array_1d<TF> top_source;        // (ncol)
+
+        // Photon counts, zeroed at the start of every trace. toa_net, sfc_net and
+        // atmos are net exchange, see above; tod_dn and tod_up count the weight that
+        // crosses the bottom of a lumped top cell. sfc_in counts the weight that
+        // arrives at a surface of zero emissivity, which exchanges nothing.
+        Array_1d<Count> toa_net, sfc_net, sfc_in, tod_dn, tod_up;   // (ncol)
+        Array_2d<Count> atmos;                                      // (nz, ncol)
 
         static Scratch make(const Grid& grid);
     };

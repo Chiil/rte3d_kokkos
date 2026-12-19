@@ -48,6 +48,9 @@ namespace
             const Array_map_1d<const TF>& lump_up,
             const Array_2d<TF>& emission,
             const Array_1d<TF>& lump_frac_dn,
+            const Array_2d<TF>& lump_source,
+            const Array_1d<TF>& sfc_source_box,
+            const Array_1d<TF>& top_source,
             const int c0,
             const int ncol)
     {
@@ -60,6 +63,8 @@ namespace
             {
                 emission(0, c0 + icol) = TF(M_PI)*sfc_emis(icol)*sfc_source(icol);
                 emission(nz + 1, c0 + icol) = inc_dif;
+                sfc_source_box(c0 + icol) = sfc_source(icol);
+                top_source(c0 + icol) = inc_dif/TF(M_PI);
             });
 
         // Every cell but the top one, whose lumped layers need a loop of their own.
@@ -102,6 +107,14 @@ namespace
                     power += t*mean_source(lev_source, ilay, icol);
                 }
 
+                // The source of each hemisphere, for net exchange: the mean, or with a
+                // split the one that gets each flux out, pi*B*(1 - 2*E3(tau)).
+                const TF b_mean = tau_sum > TF(0.)
+                        ? power/tau_sum
+                        : mean_source(lev_source, layer_of(ktod, nlay, top_at_1), icol);
+                lump_source(0, c0 + icol) = b_mean;
+                lump_source(1, c0 + icol) = b_mean;
+
                 if (!split)
                 {
                     emission(ktod + 1, c0 + icol) = TF(4.*M_PI)*power;
@@ -118,6 +131,12 @@ namespace
 
                 emission(ktod + 1, c0 + icol) = p;
                 lump_frac_dn(c0 + icol) = p > TF(0.) ? p_dn/p : TF(0.5);
+
+                if (esc > TF(0.))
+                {
+                    lump_source(0, c0 + icol) = lump_dn(icol)/(TF(M_PI)*esc);
+                    lump_source(1, c0 + icol) = lump_up(icol)/(TF(M_PI)*esc);
+                }
             });
     }
 
@@ -155,8 +174,16 @@ namespace
     // cumulative distribution -- so it is read here on the device rather than copied
     // to the host to scale a launch parameter. The net flux is per unit height, so it
     // is divided by the cell depth as well.
+    //
+    // The surface's and the top's fluxes come out of their net exchange. The top is
+    // black at inc_dif/pi, so it sends inc_dif down and gets back that plus its net
+    // exchange. The surface's net exchange is emis*(sfc_dn - pi*B), so sfc_dn is pi*B
+    // plus the net over the emissivity, and sfc_up is the emission plus what the
+    // surface reflects of sfc_dn. A surface of zero emissivity exchanges nothing; there
+    // sfc_dn is the weight that arrived.
     void count_to_flux(
             const Grid& grid, const double photons_total, const bool lumped,
+            const Array_map_1d<const TF>& sfc_emis,
             const Raytracer_lw::Scratch& s, const Raytracer_lw::Fluxes_lw& f)
     {
         const int ncol = grid.ncol();
@@ -165,9 +192,9 @@ namespace
         const auto cdf = s.cdf;
         const int nslot = static_cast<int>(cdf.extent(0));
 
-        const auto toa_dn = s.toa_dn, toa_up = s.toa_up;
+        const auto toa_net = s.toa_net, sfc_net = s.sfc_net, sfc_in = s.sfc_in;
         const auto tod_dn = s.tod_dn, tod_up = s.tod_up;
-        const auto sfc_dn = s.sfc_dn, sfc_up = s.sfc_up;
+        const auto sfc_source = s.sfc_source, top_source = s.top_source;
         const auto atmos = s.atmos;
 
         const auto f_toa_dn = f.toa_dn, f_toa_up = f.toa_up;
@@ -180,12 +207,21 @@ namespace
             {
                 const TF per_photon = TF(cdf(nslot - 1)/photons_total);
 
-                f_toa_dn(icol) += from_count(toa_dn(icol))*per_photon;
-                f_toa_up(icol) += from_count(toa_up(icol))*per_photon;
-                f_tod_dn(icol) += from_count(lumped ? tod_dn(icol) : toa_dn(icol))*per_photon;
-                f_tod_up(icol) += from_count(lumped ? tod_up(icol) : toa_up(icol))*per_photon;
-                f_sfc_dn(icol) += from_count(sfc_dn(icol))*per_photon;
-                f_sfc_up(icol) += from_count(sfc_up(icol))*per_photon;
+                const TF toa_dn = TF(M_PI)*top_source(icol);
+                const TF toa_up = toa_dn + from_count(toa_net(icol))*per_photon;
+
+                const TF emis = sfc_emis(icol);
+                const TF b_sfc = TF(M_PI)*sfc_source(icol);
+                const TF sfc_dn = emis > TF(0.)
+                        ? b_sfc + from_count(sfc_net(icol))*per_photon/emis
+                        : from_count(sfc_in(icol))*per_photon;
+
+                f_toa_dn(icol) += toa_dn;
+                f_toa_up(icol) += toa_up;
+                f_tod_dn(icol) += lumped ? from_count(tod_dn(icol))*per_photon : toa_dn;
+                f_tod_up(icol) += lumped ? from_count(tod_up(icol))*per_photon : toa_up;
+                f_sfc_dn(icol) += sfc_dn;
+                f_sfc_up(icol) += emis*b_sfc + (TF(1.) - emis)*sfc_dn;
             });
 
         parallel_for_2d("rt_lw_count_to_flux_3d", {0, 0}, {grid.nz, ncol},
@@ -243,14 +279,16 @@ Raytracer_lw::Scratch Raytracer_lw::Scratch::make(const Grid& grid)
     s.cdf = Array_1d<double>(Kokkos::view_alloc("rt_lw_cdf", no_init),
                              std::size_t(grid.nz + 2)*ncol);
     s.lump_frac_dn = Array_1d<TF>(Kokkos::view_alloc("rt_lw_lump_frac_dn", no_init), ncol);
+    s.lump_source = Array_2d<TF>(Kokkos::view_alloc("rt_lw_lump_source", no_init), 2, ncol);
+    s.sfc_source = Array_1d<TF>(Kokkos::view_alloc("rt_lw_sfc_source", no_init), ncol);
+    s.top_source = Array_1d<TF>(Kokkos::view_alloc("rt_lw_top_source", no_init), ncol);
     s.lev_source = Array_2d<TF>(Kokkos::view_alloc("rt_lw_lev_source", no_init), grid.nz + 1, ncol);
 
-    s.toa_dn = Array_1d<Count>("rt_lw_toa_dn_count", ncol);
-    s.toa_up = Array_1d<Count>("rt_lw_toa_up_count", ncol);
+    s.toa_net = Array_1d<Count>("rt_lw_toa_net_count", ncol);
+    s.sfc_net = Array_1d<Count>("rt_lw_sfc_net_count", ncol);
+    s.sfc_in = Array_1d<Count>("rt_lw_sfc_in_count", ncol);
     s.tod_dn = Array_1d<Count>("rt_lw_tod_dn_count", ncol);
     s.tod_up = Array_1d<Count>("rt_lw_tod_up_count", ncol);
-    s.sfc_dn = Array_1d<Count>("rt_lw_sfc_dn_count", ncol);
-    s.sfc_up = Array_1d<Count>("rt_lw_sfc_up_count", ncol);
     s.atmos = Array_2d<Count>("rt_lw_atmos_count", grid.nz, ncol);
 
     return s;
@@ -383,7 +421,8 @@ void Raytracer_lw::bundle(
 
     bundle_emission(grid, top_at_1, nlay, tau_gas, ssa_gas, tau_cld, ssa_cld,
                     lev_source, sfc_source, sfc_emis, inc_dif, lump_dn, lump_up,
-                    scratch.emission, scratch.lump_frac_dn, c0, ncol);
+                    scratch.emission, scratch.lump_frac_dn,
+                    scratch.lump_source, scratch.sfc_source, scratch.top_source, c0, ncol);
     Raytracer::bundle_lev_source(grid, top_at_1, nlay, lev_source, scratch.lev_source, c0, ncol);
 }
 
@@ -425,12 +464,11 @@ void Raytracer_lw::trace_bundled(
                 cdf(i) = running;
         });
 
-    Kokkos::deep_copy(scratch.toa_dn, Count(0));
-    Kokkos::deep_copy(scratch.toa_up, Count(0));
+    Kokkos::deep_copy(scratch.toa_net, Count(0));
+    Kokkos::deep_copy(scratch.sfc_net, Count(0));
+    Kokkos::deep_copy(scratch.sfc_in, Count(0));
     Kokkos::deep_copy(scratch.tod_dn, Count(0));
     Kokkos::deep_copy(scratch.tod_up, Count(0));
-    Kokkos::deep_copy(scratch.sfc_dn, Count(0));
-    Kokkos::deep_copy(scratch.sfc_up, Count(0));
     Kokkos::deep_copy(scratch.atmos, Count(0));
 
     Rt_lw_kernels::Scene scene;
@@ -442,16 +480,18 @@ void Raytracer_lw::trace_bundled(
         scene.lump_frac_dn = Array_map_1d<const TF>(scratch.lump_frac_dn.data(), ncol);
 
     scene.lev_source = Array_map_2d<const TF>(scratch.lev_source.data(), grid.nz + 1, ncol);
+    scene.lump_source = Array_map_2d<const TF>(scratch.lump_source.data(), 2, ncol);
+    scene.sfc_source = Array_map_1d<const TF>(scratch.sfc_source.data(), ncol);
+    scene.top_source = Array_map_1d<const TF>(scratch.top_source.data(), ncol);
     scene.k_lin = lumped ? grid.nz - 1 : grid.nz;
     scene.cdf = Array_map_1d<const double>(scratch.cdf.data(), nslot);
     scene.nslot = nslot;
 
-    scene.toa_dn = Array_map_1d<Count>(scratch.toa_dn.data(), ncol);
-    scene.toa_up = Array_map_1d<Count>(scratch.toa_up.data(), ncol);
+    scene.toa_net = Array_map_1d<Count>(scratch.toa_net.data(), ncol);
+    scene.sfc_net = Array_map_1d<Count>(scratch.sfc_net.data(), ncol);
+    scene.sfc_in = Array_map_1d<Count>(scratch.sfc_in.data(), ncol);
     scene.tod_dn = Array_map_1d<Count>(scratch.tod_dn.data(), ncol);
     scene.tod_up = Array_map_1d<Count>(scratch.tod_up.data(), ncol);
-    scene.sfc_dn = Array_map_1d<Count>(scratch.sfc_dn.data(), ncol);
-    scene.sfc_up = Array_map_1d<Count>(scratch.sfc_up.data(), ncol);
     scene.atmos = Array_map_2d<Count>(scratch.atmos.data(), grid.nz, ncol);
 
     scene.grid_cells = grid.cells();
@@ -511,5 +551,5 @@ void Raytracer_lw::trace_bundled(
     else
         std::apply(launch_photons<false, false>, args);
 
-    count_to_flux(grid, static_cast<double>(photons_total), lumped, scratch, fluxes);
+    count_to_flux(grid, static_cast<double>(photons_total), lumped, sfc_emis, scratch, fluxes);
 }

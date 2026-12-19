@@ -34,6 +34,7 @@ namespace Rt_lw_kernels
         // Where the photon came from, and how much weight it has parted with since.
         Source source;
         int source_idx;         // the column, or the cell, depending on the source
+        TF b_emit;              // the source where it was emitted, for net exchange
         TF emitted;
         int n_events;           // collisions and face crossings since emission
     };
@@ -57,15 +58,22 @@ namespace Rt_lw_kernels
         Array_map_2d<const TF> lev_source;        // (nz+1, ncol)
         int k_lin = 0;
 
+        // The other sources net exchange weighs by: the lumped top cell's downward
+        // (row 0) and upward (row 1) one, the surface's and the top boundary's. See
+        // Raytracer_lw::Scratch.
+        Array_map_2d<const TF> lump_source;       // (2, ncol)
+        Array_map_1d<const TF> sfc_source;        // (ncol)
+        Array_map_1d<const TF> top_source;        // (ncol)
+
         // The cumulative emitted power over the (nz+2)*ncol source slots, and how many
         // of them there are. Its last element is the total.
         Array_map_1d<const double> cdf;
         int nslot = 0;
 
-        // Photon counts. Written with atomics, since photons from any thread may land
-        // in any cell.
-        Array_map_1d<Count> toa_dn, toa_up, tod_dn, tod_up, sfc_dn, sfc_up;   // (ncol)
-        Array_map_2d<Count> atmos;                                            // (nz, ncol)
+        // Photon counts, see Raytracer_lw::Scratch. Written with atomics, since
+        // photons from any thread may land in any cell.
+        Array_map_1d<Count> toa_net, sfc_net, sfc_in, tod_dn, tod_up;   // (ncol)
+        Array_map_2d<Count> atmos;                                      // (nz, ncol)
 
         // Where the resolved domain ends: the bottom face of the box's top cell, which
         // stands in for every layer above it. Zero when nothing was lumped, and then
@@ -142,6 +150,36 @@ namespace Rt_lw_kernels
     }
 
 
+    // The share of an exchange a path scores: (B_e - B_a)/(B_e + B_a), the balance
+    // heuristic over the path and its reverse (see Raytracer_lw). Zero where neither
+    // end has a source, which no photon is emitted from anyway.
+    RTE3D_DEVICE_FUNCTION
+    TF exchange_factor(const TF b_emit, const TF b_abs)
+    {
+        const TF sum = b_emit + b_abs;
+        return sum > TF(0.) ? (b_emit - b_abs)/sum : TF(0.);
+    }
+
+
+    // The source of cell k of column ij as an absorber, at height z, of a photon going
+    // up or down: linear between the faces, or in a lumped top cell the source of the
+    // emission that is this absorption's reverse -- its downward one for a photon
+    // travelling up.
+    template<bool dz_constant>
+    RTE3D_DEVICE_FUNCTION
+    TF absorber_source(const Scene& s, const int k, const int ij, const TF z, const bool up)
+    {
+        if (k >= s.k_lin)
+            return s.lump_source(up ? 0 : 1, ij);
+
+        const TF z_lo = s.z.face<dz_constant>(k);
+        const TF z_hi = s.z.face<dz_constant>(k + 1);
+        const TF f = Kokkos::min(TF(1.), Kokkos::max(TF(0.), (z - z_lo)/(z_hi - z_lo)));
+        const TF b_lo = s.lev_source(k, ij);
+        return b_lo + f*(s.lev_source(k + 1, ij) - b_lo);
+    }
+
+
     // Give a terminating photon's deposit back to whatever emitted it.
     //
     // What is written is the weight the photon actually parted with, not the unit
@@ -159,9 +197,9 @@ namespace Rt_lw_kernels
             score(&s.atmos(photon.source_idx/ncol, photon.source_idx%ncol), -photon.emitted);
         }
         else if (photon.source == Source::Surface)
-            score(&s.sfc_up(photon.source_idx), photon.emitted);
+            score(&s.sfc_net(photon.source_idx), -photon.emitted);
         else
-            score(&s.toa_dn(photon.source_idx), photon.emitted);
+            score(&s.toa_net(photon.source_idx), -photon.emitted);
     }
 
 
@@ -241,6 +279,7 @@ namespace Rt_lw_kernels
             photon.direction = cosine_direction(TF(1.), rng);
             photon.source = Source::Surface;
             photon.source_idx = ij;
+            photon.b_emit = s.sfc_source(ij);
         }
         else if (k >= s.grid_cells.z)
         {
@@ -250,6 +289,7 @@ namespace Rt_lw_kernels
             photon.direction = cosine_direction(TF(-1.), rng);
             photon.source = Source::Top;
             photon.source_idx = ij;
+            photon.b_emit = s.top_source(ij);
         }
         else
         {
@@ -281,6 +321,12 @@ namespace Rt_lw_kernels
 
             photon.source = Source::Atmosphere;
             photon.source_idx = k*ncol + ij;
+
+            // The source where it was emitted: of the lumped top cell's, the one of
+            // the hemisphere it went into.
+            photon.b_emit = k < s.k_lin
+                    ? s.lev_source(k, ij) + f*(s.lev_source(k + 1, ij) - s.lev_source(k, ij))
+                    : s.lump_source(photon.direction.z < TF(0.) ? 0 : 1, ij);
         }
 
         photon.emitted = TF(0.);
@@ -298,7 +344,7 @@ namespace Rt_lw_kernels
     RTE3D_DEVICE_FUNCTION
     void flush_absorbed(const Scene& s, TF& absorbed, const int k, const int ij)
     {
-        if (absorbed > TF(0.))
+        if (absorbed != TF(0.))
         {
             score(&s.atmos(k, ij), absorbed);
             absorbed = TF(0.);
@@ -359,8 +405,11 @@ namespace Rt_lw_kernels
             {
                 if (c_k >= 0)
                 {
-                    absorbed += weight;
-                    photon.emitted += weight;
+                    const TF d = weight*exchange_factor(photon.b_emit,
+                            absorber_source<dz_constant>(s, c_k, c_ij, photon.position.z,
+                                                         photon.direction.z > TF(0.)));
+                    absorbed += d;
+                    photon.emitted += d;
                     flush_absorbed(s, absorbed, c_k, c_ij);
                 }
 
@@ -422,8 +471,9 @@ namespace Rt_lw_kernels
 
                 if (photon.position.z < eps())
                 {
-                    // The surface: score the incoming flux, let the emissivity absorb
-                    // its share, and send the rest back up isotropically.
+                    // The surface: let the emissivity absorb its share, scored as net
+                    // exchange, and send the rest back up isotropically. A surface that
+                    // absorbs nothing exchanges nothing, and counts what arrives.
                     photon.position.z = eps();
                     d_max = TF(0.);
 
@@ -431,13 +481,17 @@ namespace Rt_lw_kernels
                     const int j = coord_to_index(photon.position.y, s.grid_d_inv.y, s.grid_cells.y);
                     const int ij = s.column(i, j);
 
-                    score(&s.sfc_dn(ij), weight);
+                    const TF emis = s.sfc_emis(ij);
+                    if (emis > TF(0.))
+                    {
+                        const TF d = emis*weight*exchange_factor(photon.b_emit, s.sfc_source(ij));
+                        score(&s.sfc_net(ij), d);
+                        photon.emitted += d;
+                    }
+                    else
+                        score(&s.sfc_in(ij), weight);
 
-                    const TF albedo = TF(1.) - s.sfc_emis(ij);
-                    photon.emitted += (TF(1.) - albedo)*weight;
-
-                    weight *= albedo;
-                    score(&s.sfc_up(ij), weight);
+                    weight *= TF(1.) - emis;
 
                     if (weight < w_thres())
                         weight = (rng() > weight) ? TF(0.) : TF(1.);
@@ -454,15 +508,17 @@ namespace Rt_lw_kernels
                 }
                 else if (photon.position.z >= s.grid_size.z)
                 {
-                    // Out of the top: the weight that leaves is weight the photon has
-                    // parted with, as surely as weight an absorption took.
+                    // Out of the top: the black top boundary absorbs it, as surely as
+                    // a cell would.
                     d_max = TF(0.);
 
                     const int i = coord_to_index(photon.position.x, s.grid_d_inv.x, s.grid_cells.x);
                     const int j = coord_to_index(photon.position.y, s.grid_d_inv.y, s.grid_cells.y);
-                    score(&s.toa_up(s.column(i, j)), weight);
+                    const int ij = s.column(i, j);
 
-                    photon.emitted += weight;
+                    const TF d = weight*exchange_factor(photon.b_emit, s.top_source(ij));
+                    score(&s.toa_net(ij), d);
+                    photon.emitted += d;
 
                     write_emission(s, photon);
                     reset_photon<dz_constant>(
@@ -566,8 +622,16 @@ namespace Rt_lw_kernels
                 // negative, given the clamp above.
                 const TF k_ext_no_abs = k_ext_null - k_abs;
 
-                absorbed += weight*f_abs;
-                photon.emitted += weight*f_abs;
+                // Scored as net exchange with this cell, at the source where the
+                // photon is; a cell that absorbs nothing needs no source.
+                if (f_abs > TF(0.))
+                {
+                    const TF d = weight*f_abs*exchange_factor(photon.b_emit,
+                            absorber_source<dz_constant>(s, k, ij, photon.position.z,
+                                                         photon.direction.z > TF(0.)));
+                    absorbed += d;
+                    photon.emitted += d;
+                }
 
                 weight *= f_no_abs;
                 if (weight < w_thres())

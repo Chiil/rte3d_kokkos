@@ -120,26 +120,28 @@ def test_isothermal_slab_matches_the_exponential_integral(rte3d, tau_tot):
 
 
 def test_radiative_equilibrium_leaves_no_net_flux(rte3d):
-    """An isothermal column closed at both ends neither warms nor cools.
+    """An isothermal scene closed at both ends neither warms nor cools, exactly.
 
     The atmosphere, the surface and the top boundary all radiate at the same
-    temperature, so every cell absorbs exactly what it emits. The tracer gets this
-    right cell by cell rather than only in the domain mean, because a photon's emission
-    is scored as the weight it actually deposited: one reabsorbed where it was born
-    cancels exactly instead of leaving two large numbers to cancel statistically.
+    temperature, so every cell absorbs exactly what it emits. Net exchange gets this
+    with no noise at all, cell by cell and for every flux: every path joins two ends at
+    the same source, so it scores (B - B)/(B + B), nothing. With a scattering cloud and
+    a grey surface, and in three dimensions, which change the paths and not that.
 
     Without inc_dif the same column is *not* in equilibrium -- it radiates pi*B to
     space and gets nothing back -- which is what the next test checks.
     """
-    out = trace(rte3d, uniform(1.0), uniform(B, NZ + 1), np.full(NCOL, B), np.ones(NCOL),
-                ppp=32768, inc_dif=np.pi*B)
+    tau_cld = np.zeros((NZ, NCOL))
+    tau_cld[4:10, :NCOL//2] = 3.0
+    out = trace(rte3d, uniform(1.0), uniform(B, NZ + 1), np.full(NCOL, B), np.full(NCOL, 0.8),
+                ppp=1024, inc_dif=np.pi*B,
+                tau_cld=tau_cld, ssa_cld=uniform(0.7), asy_cld=uniform(0.85))
 
+    rtol = exact_rtol(rte3d)
     for key in ('tod_dn', 'tod_up', 'sfc_dn', 'sfc_up'):
-        assert out[key].mean() == pytest.approx(np.pi*B, rel=0.02)
+        np.testing.assert_allclose(out[key], np.pi*B, rtol=rtol)
 
-    # The residual is Monte Carlo noise on a quantity whose mean is zero, so it is
-    # compared against the flux it is the small difference of.
-    assert abs(column_net(out).mean()) < 0.02*np.pi*B
+    assert np.abs(out['flux_net']).max() == 0.0
 
 
 def test_an_open_top_cools_the_column_by_what_escapes(rte3d):
@@ -166,7 +168,8 @@ def test_a_transparent_atmosphere_shows_the_surface(rte3d):
     rtol = exact_rtol(rte3d)
     assert out['sfc_up'].mean() == pytest.approx(np.pi*B, rel=rtol)
     assert out['tod_up'].mean() == pytest.approx(np.pi*B, rel=rtol)
-    assert out['sfc_dn'].mean() == 0.0
+    # pi*B less what the surface exchanged, which is all of it: zero to rounding.
+    assert out['sfc_dn'].mean() == pytest.approx(0.0, abs=rtol*np.pi*B)
     assert np.abs(column_net(out)).max() < 1e-6*np.pi*B
 
 
@@ -378,6 +381,15 @@ def test_the_lumped_cell_sends_down_what_the_air_above_does(rte3d):
     assert split['tod_dn'].mean() == pytest.approx(lump_dn, rel=0.01)
     assert split['toa_up'].mean() == pytest.approx(toa_up, rel=0.01)
     assert split['sfc_dn'].mean() == pytest.approx(sfc_dn, rel=0.01)
+
+    # And what the lumped cell absorbs, which net exchange scores against the source
+    # of the reverse of each absorption: the cell's downward source for what arrives
+    # from below. Against its upward one it comes out a third short. What enters from
+    # below is what the resolved layers send up, over a black floor that emits nothing;
+    # what leaves is lump_dn and toa_up. Five standard deviations of the noise.
+    _, from_below = layer_fluxes(tau_1d[:NZ - 1], src_1d[:NZ - 1], src_1d[1:NZ])
+    assert (split['flux_net'][-1]*DZ).mean() == pytest.approx(
+        from_below - lump_dn - toa_up, rel=0.015)
 
     # The isotropic cell is materially off in both directions, which is what the two
     # fluxes are for.
