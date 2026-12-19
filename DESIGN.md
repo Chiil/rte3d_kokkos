@@ -78,7 +78,13 @@ with the Fresnel reflectance, or as water with a Lambertian albedo on what enter
 
 `Solver::solve_lw_rt` drives the longwave tracer the same way. Its photons are emitted
 by every cell, the surface and the top boundary in proportion to the local source, and
-it scores absorption minus emission, the flux divergence. With `min_mfp_grid_ratio`
+it scores absorption minus emission, the flux divergence. Within a cell the source is
+linear in height between the Planck sources at its faces (`lev_source`, after
+rte-rrtmgp-cpp #86): the cell emits at their mean, from a height drawn in proportion to
+the source there, and the backward tracer collects the source where its ray collides. In
+an optically thick cell the radiation that gets out comes from its face, which a source
+constant per cell puts at the cell's mean temperature; at 2 optical depths per cell
+that sends 5 percent too much out of the cold top of a slab. With `min_mfp_grid_ratio`
 set, the g-points whose gas is opaque within a cell are solved plane-parallel instead,
 since there is no horizontal transport to resolve there; at the default of zero every
 g-point is traced. The air above the box is lumped into its top cell, as in the

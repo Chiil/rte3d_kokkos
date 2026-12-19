@@ -189,6 +189,24 @@ void Raytracer::bundle_optics_tod(
 }
 
 
+void Raytracer::bundle_lev_source(
+        const Grid& grid, const bool top_at_1, const int nlay,
+        const Array_map_2d<const TF>& lev_source,
+        const Array_2d<TF>& lev_box,
+        const int c0,
+        const int ncol_blk)
+{
+    const int nz = grid.nz;
+    const int ncol = ncol_blk < 0 ? grid.ncol() : ncol_blk;
+
+    parallel_for_2d("rt_lev_source", {0, 0}, {nz + 1, ncol},
+        KOKKOS_LAMBDA(const int k, const int icol)
+        {
+            lev_box(k, c0 + icol) = lev_source(level_of(k, nz, nlay, top_at_1), icol);
+        });
+}
+
+
 // Largest extinction in each block of the coarse grid, which is what the
 // null-collision transport marches on. Reference: create_knull_grid.
 //

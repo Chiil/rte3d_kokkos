@@ -56,16 +56,16 @@ namespace
     }
 
 
-    // The Planck source a ray collects in each cell. See Raytracer_bw::Scratch for the
-    // row layout.
+    // The Planck source a ray collects. See Raytracer_bw::Scratch for the layout.
     //
     // A cell emits k_abs*B per unit volume and solid angle, and the walk collects
-    // k_abs/k_null of the source at each collision, so the source per cell is all it
-    // needs. The top cell stands in for every layer above the box: its source is the
-    // optical-depth-weighted mean of theirs, which makes its emission their summed
-    // emission. With lump_dn and lump_up given, each direction instead gets the
-    // source a homogeneous slab of the lumped absorption optical depth tau needs to
-    // send that flux out of the face on its side: such a slab at source B lets
+    // k_abs/k_null of the source at each collision, so the source where it collides is
+    // all it needs: the faces' sources, linear in height between them. The top cell,
+    // when it stands in for every layer above the box, is homogeneous instead: its
+    // source is the optical-depth-weighted mean of theirs, which makes its emission
+    // their summed emission. With lump_dn and lump_up given, each direction instead
+    // gets the source a homogeneous slab of the lumped absorption optical depth tau
+    // needs to send that flux out of the face on its side: such a slab at source B lets
     // pi*B*(1 - 2*E3(tau)) out of each face. Raytracer_lw's bundle_emission splits
     // the same cell's emission the same way.
     void bundle_source(
@@ -74,11 +74,12 @@ namespace
             const Array_map_2d<const TF>& ssa_gas,
             const Array_map_2d<const TF>& tau_cld,
             const Array_map_2d<const TF>& ssa_cld,
-            const Array_map_2d<const TF>& lay_source,
+            const Array_map_2d<const TF>& lev_source,
             const Array_map_1d<const TF>& sfc_source,
             const Array_map_1d<const TF>& lump_dn,
             const Array_map_1d<const TF>& lump_up,
-            const Array_2d<TF>& source,
+            const Array_2d<TF>& lev_box,
+            const Array_2d<TF>& lump_source,
             const Array_1d<TF>& source_sfc,
             const int c0,
             const int ncol)
@@ -89,11 +90,7 @@ namespace
         const bool cld_scatters = clouds && ssa_cld.size() > 0;
         const bool split = lump_dn.size() > 0;
 
-        parallel_for_2d("rt_bw_lw_source", {0, 0}, {ktop, ncol},
-            KOKKOS_LAMBDA(const int k, const int icol)
-            {
-                source(k, c0 + icol) = lay_source(layer_of(k, nlay, top_at_1), icol);
-            });
+        Raytracer::bundle_lev_source(grid, top_at_1, nlay, lev_source, lev_box, c0, ncol);
 
         parallel_for_1d("rt_bw_lw_source_top", 0, ncol,
             KOKKOS_LAMBDA(const int icol)
@@ -105,13 +102,14 @@ namespace
                     const int ilay = layer_of(k, nlay, top_at_1);
                     const TF t = tau_abs(tau_gas, ssa_gas, tau_cld, ssa_cld, clouds, cld_scatters, ilay, icol);
                     tau_sum += t;
-                    power += t*lay_source(ilay, icol);
+                    power += t*Raytracer::mean_source(lev_source, ilay, icol);
                 }
 
                 // A cell that absorbs nothing emits nothing whatever its source; the
                 // bottom layer's is as good as any.
                 const TF b_mean = tau_sum > TF(0.)
-                        ? power/tau_sum : lay_source(layer_of(ktop, nlay, top_at_1), icol);
+                        ? power/tau_sum
+                        : Raytracer::mean_source(lev_source, layer_of(ktop, nlay, top_at_1), icol);
 
                 TF b_dn = b_mean;
                 TF b_up = b_mean;
@@ -126,8 +124,8 @@ namespace
                     }
                 }
 
-                source(ktop, c0 + icol) = b_dn;
-                source(ktop + 1, c0 + icol) = b_up;
+                lump_source(0, c0 + icol) = b_dn;
+                lump_source(1, c0 + icol) = b_up;
                 source_sfc(c0 + icol) = sfc_source(icol);
             });
     }
@@ -247,7 +245,8 @@ Raytracer_bw::Scratch Raytracer_bw::Scratch::make(const Grid& grid)
     s.optics = Array_2d<Optics_cell>(Kokkos::view_alloc("rt_bw_optics", no_init), grid.nz, ncol);
     s.k_null = Array_3d<TF>(Kokkos::view_alloc("rt_bw_k_null", no_init),
                             grid.kn_z, grid.kn_y, grid.kn_x);
-    s.source = Array_2d<TF>(Kokkos::view_alloc("rt_bw_source", no_init), grid.nz + 1, ncol);
+    s.lev_source = Array_2d<TF>(Kokkos::view_alloc("rt_bw_lev_source", no_init), grid.nz + 1, ncol);
+    s.lump_source = Array_2d<TF>(Kokkos::view_alloc("rt_bw_lump_source", no_init), 2, ncol);
     s.sfc_source = Array_1d<TF>(Kokkos::view_alloc("rt_bw_sfc_source", no_init), ncol);
 
     return s;
@@ -263,7 +262,7 @@ void Raytracer_bw::bundle_lw(
         const Array_map_2d<const TF>& tau_cld,
         const Array_map_2d<const TF>& ssa_cld,
         const Array_map_2d<const TF>& asy_cld,
-        const Array_map_2d<const TF>& lay_source,
+        const Array_map_2d<const TF>& lev_source,
         const Array_map_1d<const TF>& sfc_source,
         const Array_map_1d<const TF>& lump_dn,
         const Array_map_1d<const TF>& lump_up,
@@ -283,13 +282,14 @@ void Raytracer_bw::bundle_lw(
                                  tau_cld, ssa_cld, asy_cld, scratch.optics, c0, ncol);
 
     bundle_source(grid, top_at_1, nlay, tau_gas, ssa_gas, tau_cld, ssa_cld,
-                  lay_source, sfc_source, lump_dn, lump_up,
-                  scratch.source, scratch.sfc_source, c0, ncol);
+                  lev_source, sfc_source, lump_dn, lump_up,
+                  scratch.lev_source, scratch.lump_source, scratch.sfc_source, c0, ncol);
 }
 
 
 void Raytracer_bw::trace_bundled_lw(
         const Grid& grid,
+        const int nlay,
         const Camera& camera,
         const int photons_per_pixel,
         const int igpt,
@@ -307,7 +307,9 @@ void Raytracer_bw::trace_bundled_lw(
 
     Rt_bw_kernels::Scene_lw scene;
     scene.g = make_geometry(grid, scratch);
-    scene.source = Array_map_2d<const TF>(scratch.source.data(), grid.nz + 1, grid.ncol());
+    scene.lev_source = Array_map_2d<const TF>(scratch.lev_source.data(), grid.nz + 1, grid.ncol());
+    scene.lump_source = Array_map_2d<const TF>(scratch.lump_source.data(), 2, grid.ncol());
+    scene.k_lin = nlay > grid.nz ? grid.nz - 1 : grid.nz;
     scene.sfc_source = Array_map_1d<const TF>(scratch.sfc_source.data(), grid.ncol());
     scene.sfc_emis = sfc_emis;
     scene.inc_dif = inc_dif;
@@ -335,7 +337,7 @@ void Raytracer_bw::trace_rays_lw(
         const Array_map_2d<const TF>& tau_cld,
         const Array_map_2d<const TF>& ssa_cld,
         const Array_map_2d<const TF>& asy_cld,
-        const Array_map_2d<const TF>& lay_source,
+        const Array_map_2d<const TF>& lev_source,
         const Array_map_1d<const TF>& sfc_source,
         const Array_map_1d<const TF>& sfc_emis,
         const TF inc_dif,
@@ -348,9 +350,9 @@ void Raytracer_bw::trace_rays_lw(
     const int nlay = static_cast<int>(tau_gas.extent(0));
 
     bundle_lw(grid, top_at_1, nlay, tau_gas, ssa_gas, tau_cld, ssa_cld, asy_cld,
-              lay_source, sfc_source, lump_dn, lump_up, scratch);
+              lev_source, sfc_source, lump_dn, lump_up, scratch);
 
-    trace_bundled_lw(grid, camera, photons_per_pixel, igpt, sfc_emis,
+    trace_bundled_lw(grid, nlay, camera, photons_per_pixel, igpt, sfc_emis,
                      inc_dif, radiance, scratch, seed);
 }
 

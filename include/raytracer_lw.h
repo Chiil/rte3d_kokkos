@@ -80,6 +80,10 @@ namespace Raytracer_lw
         Array_2d<TF> emission;          // (nz+2, ncol)
         Array_1d<double> cdf;           // ((nz+2)*ncol)
 
+        // The Planck source at the faces of the cells, from the surface up, which a
+        // cell's emission varies linearly between. See Raytracer::bundle_lev_source.
+        Array_2d<TF> lev_source;        // (nz+1, ncol)
+
         // The share of the lumped top cell's emission that goes into the downward
         // hemisphere, when the caller gives what the air above emits out of each face.
         Array_1d<TF> lump_frac_dn;      // (ncol)
@@ -97,10 +101,13 @@ namespace Raytracer_lw
     // tau_gas and ssa_gas are the gas optical depth and its single-scattering albedo,
     // the second empty, or zero, unless the caller has folded something scattering
     // into the gas. The cloud triple may be empty, which means a clear sky.
-    // lay_source is the Planck source at the layer average temperature, and
-    // sfc_source its surface counterpart, both as Source_func_lw holds them:
-    // radiances, so the emission carries the pi that Rte_lw::solver_2stream also
-    // applies.
+    // lev_source is the Planck source at the layer edges, and sfc_source its surface
+    // counterpart, both as Source_func_lw holds them: radiances, so the emission
+    // carries the pi that Rte_lw::solver_2stream also applies. Within a cell the
+    // source is linear in height between its two faces, as in rte-rrtmgp-cpp since
+    // #86: the cell emits at the mean of the two, from a height drawn in proportion to
+    // the source there. A constant source per layer would emit as much from an
+    // optically thick cell's cold face as from its warm one.
     //
     // All of the (nlay, ncol) arrays are read in the caller's own vertical
     // orientation, given by top_at_1, and nlay may exceed nz: the layers from nz-1
@@ -134,7 +141,7 @@ namespace Raytracer_lw
             const Array_map_2d<const TF>& tau_cld,     // (nlay, ncol), may be empty
             const Array_map_2d<const TF>& ssa_cld,     // (nlay, ncol), may be empty
             const Array_map_2d<const TF>& asy_cld,     // (nlay, ncol), may be empty
-            const Array_map_2d<const TF>& lay_source,  // (nlay, ncol)
+            const Array_map_2d<const TF>& lev_source,  // (nlay+1, ncol)
             const Array_map_1d<const TF>& sfc_source,  // (ncol)
             const Array_map_1d<const TF>& sfc_emis,    // (ncol)
             const TF inc_dif,
@@ -160,7 +167,7 @@ namespace Raytracer_lw
             const Array_map_2d<const TF>& tau_cld,
             const Array_map_2d<const TF>& ssa_cld,
             const Array_map_2d<const TF>& asy_cld,
-            const Array_map_2d<const TF>& lay_source,
+            const Array_map_2d<const TF>& lev_source,
             const Array_map_1d<const TF>& sfc_source,
             const Array_map_1d<const TF>& sfc_emis,
             const TF inc_dif,

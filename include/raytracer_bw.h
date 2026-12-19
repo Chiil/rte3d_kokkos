@@ -88,14 +88,17 @@ namespace Raytracer_bw
         Array_2d<Optics_cell> optics;   // (nz, ncol)
         Array_3d<TF> k_null;            // (kn_z, kn_y, kn_x)
 
-        // The longwave Planck source a ray collects in each cell [W/m2/sr]. Rows 0 to
-        // nz-1 are the cells from the bottom up; row nz is the box's top cell once
-        // more, for a ray looking down into it. A lumped top cell stands in for air
-        // that is warm at its bottom and cold at its top, so what it sends down is not
-        // what it sends up: row nz-1 holds the source for its downward emission, which
-        // is what a ray travelling up sees, and row nz the upward one. Equal when
-        // nothing was lumped or no split was given.
-        Array_2d<TF> source;            // (nz+1, ncol)
+        // The longwave Planck source a ray collects [W/m2/sr]: at the cell faces from
+        // the surface up, linear in height between them within a cell (see
+        // Raytracer::bundle_lev_source).
+        Array_2d<TF> lev_source;        // (nz+1, ncol)
+
+        // A lumped top cell is homogeneous instead, and stands in for air that is warm
+        // at its bottom and cold at its top, so what it sends down is not what it
+        // sends up: row 0 holds the source of its downward emission, which is what a
+        // ray travelling up sees, and row 1 the upward one. Equal when no split was
+        // given; not read when nothing was lumped.
+        Array_2d<TF> lump_source;       // (2, ncol)
         Array_1d<TF> sfc_source;        // (ncol) [W/m2/sr]
 
         static Scratch make(const Grid& grid);
@@ -106,7 +109,8 @@ namespace Raytracer_bw
     //
     // The inputs are those of Raytracer_lw::trace_rays, read the same way: (nlay,
     // ncol) in the caller's vertical orientation, layers from nz-1 upward lumped into
-    // the top cell, lay_source and sfc_source radiances. inc_dif is an isotropic
+    // the top cell, lev_source (nlay+1, ncol) and sfc_source radiances. A ray collects
+    // the source linear in height within a cell, as the forward tracer emits it. inc_dif is an isotropic
     // irradiance entering the top of the box, seen as inc_dif/pi by a ray leaving it.
     //
     // lump_dn and lump_up, both empty or both given, are what the air lumped into the
@@ -128,7 +132,7 @@ namespace Raytracer_bw
             const Array_map_2d<const TF>& tau_cld,     // (nlay, ncol), may be empty
             const Array_map_2d<const TF>& ssa_cld,     // (nlay, ncol), may be empty
             const Array_map_2d<const TF>& asy_cld,     // (nlay, ncol), may be empty
-            const Array_map_2d<const TF>& lay_source,  // (nlay, ncol)
+            const Array_map_2d<const TF>& lev_source,  // (nlay+1, ncol)
             const Array_map_1d<const TF>& sfc_source,  // (ncol)
             const Array_map_1d<const TF>& sfc_emis,    // (ncol)
             const TF inc_dif,
@@ -140,7 +144,8 @@ namespace Raytracer_bw
 
     // The same in two steps, for a caller that builds the scene a block of columns at
     // a time: bundle_lw for every block, as Raytracer_lw::bundle takes it, then
-    // trace_bundled_lw for the g-point. sfc_emis is the whole box's there.
+    // trace_bundled_lw for the g-point. sfc_emis is the whole box's there, and nlay
+    // says whether the top cell was lumped.
     void bundle_lw(
             const Grid& grid,
             const bool top_at_1,
@@ -150,7 +155,7 @@ namespace Raytracer_bw
             const Array_map_2d<const TF>& tau_cld,
             const Array_map_2d<const TF>& ssa_cld,
             const Array_map_2d<const TF>& asy_cld,
-            const Array_map_2d<const TF>& lay_source,
+            const Array_map_2d<const TF>& lev_source,
             const Array_map_1d<const TF>& sfc_source,
             const Array_map_1d<const TF>& lump_dn,
             const Array_map_1d<const TF>& lump_up,
@@ -160,6 +165,7 @@ namespace Raytracer_bw
 
     void trace_bundled_lw(
             const Grid& grid,
+            const int nlay,
             const Camera& camera,
             const int photons_per_pixel,
             const int igpt,

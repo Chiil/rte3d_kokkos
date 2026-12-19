@@ -40,11 +40,11 @@ def toa_camera(rte3d, mu=1.0, n=NX, yaw=0.0):
     return rte3d.Camera('toa', n, n, pitch=np.degrees(np.arcsin(mu)), yaw=yaw)
 
 
-def trace(rte3d, camera, tau, lay_source, sfc_source=0.0, sfc_emis=1.0, ppp=1024,
+def trace(rte3d, camera, tau, lev_source, sfc_source=0.0, sfc_emis=1.0, ppp=1024,
           z_lev=Z_LEV, ssa=None, **kwargs):
     nlay = tau.shape[0]
     return rte3d.trace_rays_bw_lw(
-        tau, uniform(0.0, nlay) if ssa is None else ssa, lay_source,
+        tau, uniform(0.0, nlay) if ssa is None else ssa, lev_source,
         np.full(NCOL, float(sfc_source)), np.full(NCOL, float(sfc_emis)),
         nx=NX, ny=NY, nz=len(z_lev) - 1, dx=DX, dy=DY, z_lev=z_lev,
         camera=camera, photons_per_pixel=ppp, **kwargs)
@@ -62,7 +62,7 @@ def exp_int_3(x, n=200000):
 
 def test_a_transparent_atmosphere_shows_the_surface(rte3d):
     for mu in (1.0, 0.5):
-        img = trace(rte3d, toa_camera(rte3d, mu), uniform(1e-12), uniform(B), sfc_source=42.0)
+        img = trace(rte3d, toa_camera(rte3d, mu), uniform(1e-12), uniform(B, NZ + 1), sfc_source=42.0)
         assert img.shape == (NY, NX)
         np.testing.assert_allclose(img, 42.0, rtol=1e-6)
 
@@ -71,7 +71,7 @@ def test_a_transparent_atmosphere_shows_the_surface(rte3d):
 @pytest.mark.parametrize('mu', [1.0, 0.6, 0.25])
 def test_a_slab_over_a_black_floor_is_beer_lambert_along_the_ray(rte3d, tau_tot, mu):
     ppp = 2048
-    img = trace(rte3d, toa_camera(rte3d, mu), uniform(tau_tot/NZ), uniform(B), ppp=ppp)
+    img = trace(rte3d, toa_camera(rte3d, mu), uniform(tau_tot/NZ), uniform(B, NZ + 1), ppp=ppp)
 
     p = 1.0 - np.exp(-tau_tot/mu)
     assert abs(img.mean() - B*p) < binomial_tol(p, NCOL*ppp, B)
@@ -98,7 +98,7 @@ def test_a_uniform_box_in_equilibrium_looks_the_same_everywhere(rte3d, name):
     # collects exactly B, whatever it crosses and wherever it ends. Exactly, because
     # in a uniform box every collision absorbs all there is; a partial one leaves the
     # rest of the weight to Russian roulette, which is right only in the mean.
-    img = trace(rte3d, camera(rte3d, name), uniform(0.2), uniform(B),
+    img = trace(rte3d, camera(rte3d, name), uniform(0.2), uniform(B, NZ + 1),
                 sfc_source=B, inc_dif=np.pi*B, ppp=64)
     np.testing.assert_allclose(img, B, rtol=exact_rtol(rte3d))
 
@@ -110,9 +110,37 @@ def test_a_cloudy_box_in_equilibrium_looks_the_same_everywhere_in_the_mean(rte3d
     # the roulette on what is left makes each pixel right only in the mean.
     tau = uniform(0.2)
     tau[3:6, 10:30] = 2.0
-    img = trace(rte3d, camera(rte3d, name), tau, uniform(B),
+    img = trace(rte3d, camera(rte3d, name), tau, uniform(B, NZ + 1),
                 sfc_source=B, inc_dif=np.pi*B, ppp=512)
     assert abs(img.mean()/B - 1.0) < 5e-3
+
+
+@pytest.mark.parametrize('mu', [1.0, 0.6])
+def test_a_linear_source_along_the_ray_is_collected_where_it_is(rte3d, mu):
+    # A slab whose source is linear in height, over a black floor: along a ray at
+    # cosine mu the radiance is int_0^(T/mu) B(mu*t)*exp(-t) dt, with B linear in the
+    # optical depth from the top, b_top + s*x, which is
+    # b_top*(1 - exp(-T/mu)) + s*mu*(1 - exp(-T/mu)*(1 + T/mu)). Cells of optical
+    # depth 0.5 thick, so that a source constant within each cell would be off by
+    # more than the noise; that answer is computed too, to show the test can tell.
+    tau_tot, ppp = 8.0, 65536
+    b_bot, b_top = 200.0, 40.0
+    src = np.linspace(b_bot, b_top, NZ + 1)
+    img = trace(rte3d, toa_camera(rte3d, mu), uniform(tau_tot/NZ),
+                src[:, None]*np.ones((1, NCOL)), ppp=ppp)
+
+    t = tau_tot/mu
+    s = (b_bot - b_top)/tau_tot
+    expected = b_top*(1.0 - np.exp(-t)) + s*mu*(1.0 - np.exp(-t)*(1.0 + t))
+
+    # The cells' own means, uniform within each, from the top down.
+    mean = 0.5*(src[:-1] + src[1:])[::-1]
+    edges = np.arange(NZ + 1)*tau_tot/NZ/mu
+    constant = (mean*(np.exp(-edges[:-1]) - np.exp(-edges[1:]))).sum()
+
+    tol = 5*img.std()/np.sqrt(img.size)
+    assert abs(img.mean() - expected) < tol
+    assert abs(constant - expected) > 3*tol
 
 
 def test_scattering_equilibrium_holds_in_the_mean(rte3d):
@@ -122,7 +150,7 @@ def test_scattering_equilibrium_holds_in_the_mean(rte3d):
     # five standard deviations.
     tau_cld = uniform(0.0)
     tau_cld[4:10, :] = 3.0
-    img = trace(rte3d, toa_camera(rte3d, 0.8), uniform(0.02), uniform(B),
+    img = trace(rte3d, toa_camera(rte3d, 0.8), uniform(0.02), uniform(B, NZ + 1),
                 sfc_source=B, inc_dif=np.pi*B, ppp=8192,
                 tau_cld=tau_cld, ssa_cld=uniform(0.9), asy_cld=uniform(0.85))
     assert abs(img.mean()/B - 1.0) < 5e-3
@@ -131,7 +159,7 @@ def test_scattering_equilibrium_holds_in_the_mean(rte3d):
 def test_both_vertical_orientations_give_the_same_answer(rte3d):
     rng = np.random.default_rng(3)
     tau = rng.uniform(0.01, 0.3, (NZ, NCOL))
-    src = rng.uniform(50, 150, (NZ, NCOL))
+    src = rng.uniform(50, 150, (NZ + 1, NCOL))
     cam = toa_camera(rte3d, 0.6, yaw=20.)
 
     up = trace(rte3d, cam, tau, src, sfc_source=120.0, seed=5)
@@ -145,7 +173,7 @@ def test_the_seed_changes_the_noise_but_not_the_mean(rte3d):
     tau_cld[4:10, :] = 2.0
     kwargs = dict(tau_cld=tau_cld, ssa_cld=uniform(0.9), asy_cld=uniform(0.8), ppp=512)
     cam = toa_camera(rte3d, 0.9)
-    src = np.linspace(150, 90, NZ)[:, None]*np.ones((1, NCOL))
+    src = np.linspace(150, 90, NZ + 1)[:, None]*np.ones((1, NCOL))
 
     a = trace(rte3d, cam, uniform(0.05), src, sfc_source=160.0, seed=1, **kwargs)
     a_again = trace(rte3d, cam, uniform(0.05), src, sfc_source=160.0, seed=1, **kwargs)
@@ -159,7 +187,7 @@ def test_the_seed_changes_the_noise_but_not_the_mean(rte3d):
 def test_stretched_grid_is_beer_lambert_along_the_ray(rte3d):
     z_lev = stretched()
     tau_tot, mu, ppp = 1.5, 0.7, 2048
-    img = trace(rte3d, toa_camera(rte3d, mu), uniform(tau_tot/NZ), uniform(B),
+    img = trace(rte3d, toa_camera(rte3d, mu), uniform(tau_tot/NZ), uniform(B, NZ + 1),
                 z_lev=z_lev, ppp=ppp)
     p = 1.0 - np.exp(-tau_tot/mu)
     assert abs(img.mean() - B*p) < binomial_tol(p, NCOL*ppp, B)
@@ -170,7 +198,7 @@ def test_layers_above_the_box_are_lumped_into_its_top_cell(rte3d):
     # an isothermal slab of the whole column is still Beer-Lambert along the ray.
     nlay, tau_tot, mu, ppp = 24, 2.0, 0.8, 2048
     img = trace(rte3d, toa_camera(rte3d, mu), uniform(tau_tot/nlay, nlay),
-                uniform(B, nlay), ppp=ppp)
+                uniform(B, nlay + 1), ppp=ppp)
     p = 1.0 - np.exp(-tau_tot/mu)
     assert abs(img.mean() - B*p) < binomial_tol(p, NCOL*ppp, B)
 
@@ -189,7 +217,7 @@ def test_the_split_lumped_cell_shows_each_direction_its_own_source(rte3d):
     b_up = lump_up/(np.pi*esc)
 
     common = dict(lump_dn=np.full(NCOL, lump_dn), lump_up=np.full(NCOL, lump_up), ppp=ppp)
-    src = uniform(B, nlay)
+    src = uniform(B, nlay + 1)
 
     look_down = trace(rte3d, toa_camera(rte3d, 1.0), tau, src, **common)
     p = 1.0 - np.exp(-tau_sum)
@@ -204,13 +232,13 @@ def test_a_camera_above_the_box_sees_what_the_toa_camera_sees(rte3d):
     tau, ppp, mu = uniform(0.08), 2048, 1.0
     p = 1.0 - np.exp(-0.08*NZ/mu)
     above = rte3d.Camera('rectangular', 8, 8, position=(400., 400., 20000.), pitch=90., fov=0.5)
-    img = trace(rte3d, above, tau, uniform(B), ppp=ppp)
+    img = trace(rte3d, above, tau, uniform(B, NZ + 1), ppp=ppp)
     assert abs(img.mean() - B*p) < binomial_tol(p, NCOL*ppp, B)
 
 
 def test_a_camera_above_the_box_looking_up_sees_only_space(rte3d):
     cam = rte3d.Camera('fisheye', 4, 4, position=(0., 0., 5000.), pitch=-90., fov=170.)
-    img = trace(rte3d, cam, uniform(0.5), uniform(B), inc_dif=7.0, ppp=16)
+    img = trace(rte3d, cam, uniform(0.5), uniform(B, NZ + 1), inc_dif=7.0, ppp=16)
     np.testing.assert_allclose(img, 7.0/np.pi, rtol=exact_rtol(rte3d))
 
 
@@ -221,7 +249,7 @@ def test_the_outgoing_radiance_integrates_to_the_forward_tracers_flux(rte3d):
     tau_cld = uniform(0.0)
     tau_cld[5:9, :] = 1.5
     tau_gas = uniform(0.04)
-    src = np.linspace(140, 80, NZ)[:, None]*np.ones((1, NCOL))
+    src = np.linspace(140, 80, NZ + 1)[:, None]*np.ones((1, NCOL))
     cld = dict(tau_cld=tau_cld, ssa_cld=uniform(0.7), asy_cld=uniform(0.8))
 
     fwd = rte3d.trace_rays_lw(

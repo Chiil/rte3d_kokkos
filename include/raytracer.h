@@ -259,6 +259,38 @@ namespace Raytracer
         return top_at_1 ? nlay - 1 - k : k;
     }
 
+    // The level a ray-tracing face reads, in the caller's own vertical orientation:
+    // face k < nz is the bottom of cell k, and face nz the top of the atmosphere,
+    // which is the top of the box's top cell however many layers it lumped.
+    KOKKOS_INLINE_FUNCTION
+    int level_of(const int k, const int nz, const int nlay, const bool top_at_1)
+    {
+        const int kl = k < nz ? k : nlay;
+        return top_at_1 ? nlay - kl : kl;
+    }
+
+
+    // The mean source of layer ilay, whose source is linear between its two edges.
+    KOKKOS_INLINE_FUNCTION
+    TF mean_source(const Array_map_2d<const TF>& lev_source, const int ilay, const int icol)
+    {
+        return TF(0.5)*(lev_source(ilay, icol) + lev_source(ilay + 1, icol));
+    }
+
+
+    // Where within a cell a point is emitted, as a fraction of the cell's depth from
+    // its bottom, when the source varies linearly from b_lo at the bottom to b_hi at
+    // the top and r is a uniform deviate. The inverse of the cumulative distribution
+    // (b_lo*f + (b_hi - b_lo)*f^2/2)/((b_lo + b_hi)/2), in the form that has no
+    // cancellation as b_hi approaches b_lo. Reference: reset_photon in
+    // rte-rrtmgp-cpp's raytracer_kernels_lw.cu (#86).
+    KOKKOS_INLINE_FUNCTION
+    TF linear_source_fraction(const TF b_lo, const TF b_hi, const TF r)
+    {
+        const TF den = b_lo + Kokkos::sqrt(b_lo*b_lo + r*(b_hi*b_hi - b_lo*b_lo));
+        return den > TF(0.) ? r*(b_lo + b_hi)/den : r;
+    }
+
 
     // Extinction and the two scattering coefficients per cell, from the optical depths
     // of one g-point, and the null-collision maxima taken over them. Shared with the
@@ -296,6 +328,17 @@ namespace Raytracer
             const Array_map_2d<const TF>& ssa_cld,
             const Array_map_2d<const TF>& asy_cld,
             const Array_2d<Optics_cell>& optics,
+            const int c0 = 0,
+            const int ncol_blk = -1);
+
+    // The longwave tracers take the Planck source as linear in height within a cell,
+    // between the sources at its faces: lev_source (nlay+1, ncol) in the caller's
+    // orientation, as Source_func_lw holds it, into lev_box (nz+1, ncol) from the
+    // surface up, see level_of. The same block of columns as bundle_optics.
+    void bundle_lev_source(
+            const Grid& grid, const bool top_at_1, const int nlay,
+            const Array_map_2d<const TF>& lev_source,  // (nlay+1, ncol)
+            const Array_2d<TF>& lev_box,                // (nz+1, ncol of the box)
             const int c0 = 0,
             const int ncol_blk = -1);
 

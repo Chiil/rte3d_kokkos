@@ -87,7 +87,7 @@ void Raytracer_bw::init_python_bindings(py::module_& m)
 
     m.def("trace_rays_bw_lw",
         [](const Numpy::In<TF>& tau_gas, const Numpy::In<TF>& ssa_gas,
-           const Numpy::In<TF>& lay_source, const Numpy::In<TF>& sfc_source,
+           const Numpy::In<TF>& lev_source, const Numpy::In<TF>& sfc_source,
            const Numpy::In<TF>& sfc_emis,
            const int nx, const int ny, const int nz,
            const TF dx, const TF dy, const Numpy::In<TF>& z_lev,
@@ -111,7 +111,7 @@ void Raytracer_bw::init_python_bindings(py::module_& m)
 
             auto tau_gas_d = Numpy::to_device_2d<TF>(tau_gas, "tau_gas");
             auto ssa_gas_d = Numpy::to_device_2d<TF>(ssa_gas, "ssa_gas");
-            auto lay_source_d = Numpy::to_device_2d<TF>(lay_source, "lay_source");
+            auto lev_source_d = Numpy::to_device_2d<TF>(lev_source, "lev_source");
             auto sfc_source_d = Numpy::to_device_1d<TF>(sfc_source, "sfc_source");
             auto sfc_emis_d = Numpy::to_device_1d<TF>(sfc_emis, "sfc_emis");
             auto tau_cld_d = optional_2d(tau_cld, "tau_cld");
@@ -128,6 +128,9 @@ void Raytracer_bw::init_python_bindings(py::module_& m)
                         + " columns where the grid has " + std::to_string(grid.ncol()));
             if (nz > nlay)
                 throw std::invalid_argument("The ray-tracing grid is deeper than the atmosphere");
+            if (lev_source_d.extent(0) != std::size_t(nlay + 1)
+                    || lev_source_d.extent(1) != std::size_t(ncol))
+                throw std::invalid_argument("lev_source is (nlay+1, ncol)");
             if (lump_dn.has_value() != lump_up.has_value())
                 throw std::invalid_argument("Give both lump_dn and lump_up, or neither");
             if (lump_dn.has_value()
@@ -142,7 +145,7 @@ void Raytracer_bw::init_python_bindings(py::module_& m)
                     grid, top_at_1, camera, photons_per_pixel, 0,
                     as_const_2d(tau_gas_d), as_const_2d(ssa_gas_d),
                     as_const_2d(tau_cld_d), as_const_2d(ssa_cld_d), as_const_2d(asy_cld_d),
-                    as_const_2d(lay_source_d),
+                    as_const_2d(lev_source_d),
                     as_const_1d(sfc_source_d), as_const_1d(sfc_emis_d),
                     inc_dif,
                     as_const_1d(lump_dn_d), as_const_1d(lump_up_d),
@@ -152,7 +155,7 @@ void Raytracer_bw::init_python_bindings(py::module_& m)
             return Numpy::from_device(radiance);
         },
         py::arg("tau_gas"), py::arg("ssa_gas"),
-        py::arg("lay_source"), py::arg("sfc_source"), py::arg("sfc_emis"),
+        py::arg("lev_source"), py::arg("sfc_source"), py::arg("sfc_emis"),
         py::arg("nx"), py::arg("ny"), py::arg("nz"),
         py::arg("dx"), py::arg("dy"), py::arg("z_lev"),
         py::arg("camera"),

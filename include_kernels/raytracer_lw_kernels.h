@@ -18,6 +18,7 @@
 namespace Rt_lw_kernels
 {
     using namespace Rt_common;
+    using Raytracer::linear_source_fraction;
 
 
     // Which of the three kinds of source emitted a photon. The slot it was drawn from
@@ -49,6 +50,12 @@ namespace Rt_lw_kernels
         // The share of the lumped top cell's emission that goes down; empty when the
         // cell emits isotropically. See Raytracer_lw::trace_rays.
         Array_map_1d<const TF> lump_frac_dn;      // (ncol), may be empty
+
+        // The source at the cell faces, from the surface up, and how many cells from
+        // the bottom take their source as linear between them: all of them, or all but
+        // a lumped top cell, which is homogeneous.
+        Array_map_2d<const TF> lev_source;        // (nz+1, ncol)
+        int k_lin = 0;
 
         // The cumulative emitted power over the (nz+2)*ncol source slots, and how many
         // of them there are. Its last element is the total.
@@ -246,10 +253,18 @@ namespace Rt_lw_kernels
         }
         else
         {
+            // At a height drawn in proportion to the source there, which is linear
+            // between the cell's faces. Kept below one, so that the photon does not
+            // round onto the face above.
+            const TF f = k < s.k_lin
+                    ? Kokkos::min(linear_source_fraction(s.lev_source(k, ij), s.lev_source(k + 1, ij), rng()),
+                                  TF(1.) - eps())
+                    : rng();
+
             if constexpr (dz_constant)
-                photon.position.z = (k + rng())*s.z.d;
+                photon.position.z = (k + f)*s.z.d;
             else
-                photon.position.z = s.z.lev(k) + rng()*(s.z.lev(k + 1) - s.z.lev(k));
+                photon.position.z = s.z.lev(k) + f*(s.z.lev(k + 1) - s.z.lev(k));
 
             // Isotropic, so the cosine is uniform rather than square-rooted. The
             // lumped top cell, given its two hemispheres' shares, is isotropic within

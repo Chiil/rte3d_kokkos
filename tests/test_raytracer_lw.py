@@ -66,12 +66,12 @@ def uniform(value, nlay=NZ):
     return np.full((nlay, NCOL), value)
 
 
-def trace(rte3d, tau, lay_source, sfc_source, sfc_emis, ppp=PHOTONS, ssa=None, **kwargs):
+def trace(rte3d, tau, lev_source, sfc_source, sfc_emis, ppp=PHOTONS, ssa=None, **kwargs):
     """One trace of a non-scattering gas, which is what a longwave g-point usually is."""
     nlay = tau.shape[0]
     return rte3d.trace_rays_lw(
         tau, uniform(0.0, nlay) if ssa is None else ssa,
-        lay_source, sfc_source, sfc_emis,
+        lev_source, sfc_source, sfc_emis,
         photons_per_pixel=ppp, **grid(**kwargs))
 
 
@@ -83,8 +83,13 @@ def exp_int_3(x, n=200000):
     converges quickly; at this many points it is good to far better than the Monte
     Carlo noise it is compared against.
     """
+    return exp_int(3, x, n)
+
+
+def exp_int(order, x, n=200000):
+    """E_n(x) = int_0^1 mu^(n-2)*exp(-x/mu) dmu, by the midpoint rule, as above."""
     mu = (np.arange(n) + 0.5)/n
-    return float((mu*np.exp(-x/mu)).sum()/n)
+    return float((mu**(order - 2)*np.exp(-x/mu)).sum()/n)
 
 
 def column_net(out, z_lev=Z_LEV):
@@ -105,7 +110,7 @@ def test_isothermal_slab_matches_the_exponential_integral(rte3d, tau_tot):
     diffusivity angle.
     """
     tau = uniform(tau_tot/NZ)
-    out = trace(rte3d, tau, uniform(B), np.zeros(NCOL), np.ones(NCOL), ppp=32768)
+    out = trace(rte3d, tau, uniform(B, NZ + 1), np.zeros(NCOL), np.ones(NCOL), ppp=32768)
 
     expected = np.pi*B*(1. - 2.*exp_int_3(tau_tot))
     assert out['tod_up'].mean() == pytest.approx(expected, rel=0.01)
@@ -126,7 +131,7 @@ def test_radiative_equilibrium_leaves_no_net_flux(rte3d):
     Without inc_dif the same column is *not* in equilibrium -- it radiates pi*B to
     space and gets nothing back -- which is what the next test checks.
     """
-    out = trace(rte3d, uniform(1.0), uniform(B), np.full(NCOL, B), np.ones(NCOL),
+    out = trace(rte3d, uniform(1.0), uniform(B, NZ + 1), np.full(NCOL, B), np.ones(NCOL),
                 ppp=32768, inc_dif=np.pi*B)
 
     for key in ('tod_dn', 'tod_up', 'sfc_dn', 'sfc_up'):
@@ -143,7 +148,7 @@ def test_an_open_top_cools_the_column_by_what_escapes(rte3d):
     The same isothermal atmosphere as above with inc_dif left at zero. It is opaque, so
     what it radiates to space is pi*B, and that is what the column has to be losing.
     """
-    out = trace(rte3d, uniform(1.0), uniform(B), np.full(NCOL, B), np.ones(NCOL),
+    out = trace(rte3d, uniform(1.0), uniform(B, NZ + 1), np.full(NCOL, B), np.ones(NCOL),
                 ppp=32768)
 
     assert out['tod_up'].mean() == pytest.approx(np.pi*B, rel=0.02)
@@ -156,7 +161,7 @@ def test_a_transparent_atmosphere_shows_the_surface(rte3d):
     Exact rather than statistical: with no atmosphere to absorb it, every photon the
     surface emits leaves through the top carrying the weight it was born with.
     """
-    out = trace(rte3d, uniform(1e-12), uniform(0.0), np.full(NCOL, B), np.ones(NCOL))
+    out = trace(rte3d, uniform(1e-12), uniform(0.0, NZ + 1), np.full(NCOL, B), np.ones(NCOL))
 
     rtol = exact_rtol(rte3d)
     assert out['sfc_up'].mean() == pytest.approx(np.pi*B, rel=rtol)
@@ -172,7 +177,7 @@ def test_a_grey_surface_emits_what_its_emissivity_allows(rte3d):
     emission and it is scored exactly.
     """
     emis = 0.4
-    out = trace(rte3d, uniform(1e-12), uniform(0.0), np.full(NCOL, B),
+    out = trace(rte3d, uniform(1e-12), uniform(0.0, NZ + 1), np.full(NCOL, B),
                 np.full(NCOL, emis))
 
     assert out['sfc_up'].mean() == pytest.approx(emis*np.pi*B, rel=exact_rtol(rte3d))
@@ -194,9 +199,9 @@ def test_energy_budget_closes(rte3d, independent_column):
     """
     rng = np.random.default_rng(0)
     tau = rng.uniform(0.02, 0.3, (NZ, NCOL))
-    lay_source = rng.uniform(40., 120., (NZ, NCOL))
+    lev_source = rng.uniform(40., 120., (NZ + 1, NCOL))
 
-    out = trace(rte3d, tau, lay_source, np.full(NCOL, 125.), np.full(NCOL, 0.9),
+    out = trace(rte3d, tau, lev_source, np.full(NCOL, 125.), np.full(NCOL, 0.9),
                 independent_column=independent_column)
 
     boundaries = out['tod_dn'] - out['tod_up'] + out['sfc_up'] - out['sfc_dn']
@@ -231,7 +236,7 @@ def test_conservative_scattering_neither_absorbs_nor_emits(rte3d):
     tau_cld = np.zeros((NZ, NCOL))
     tau_cld[NZ//2:] = 0.5
 
-    out = trace(rte3d, uniform(1e-12), uniform(0.0), np.full(NCOL, B), np.ones(NCOL),
+    out = trace(rte3d, uniform(1e-12), uniform(0.0, NZ + 1), np.full(NCOL, B), np.ones(NCOL),
                 ppp=16384,
                 tau_cld=tau_cld, ssa_cld=uniform(1.0), asy_cld=uniform(0.85))
 
@@ -253,12 +258,12 @@ def test_both_vertical_orientations_give_the_same_answer(rte3d):
     """
     rng = np.random.default_rng(0)
     tau = rng.uniform(0.02, 0.3, (NZ, NCOL))
-    lay_source = rng.uniform(40., 120., (NZ, NCOL))
+    lev_source = rng.uniform(40., 120., (NZ + 1, NCOL))
     sfc_source = np.full(NCOL, 125.)
     sfc_emis = np.full(NCOL, 0.9)
 
-    up = trace(rte3d, tau, lay_source, sfc_source, sfc_emis)
-    down = trace(rte3d, tau[::-1].copy(), lay_source[::-1].copy(), sfc_source, sfc_emis,
+    up = trace(rte3d, tau, lev_source, sfc_source, sfc_emis)
+    down = trace(rte3d, tau[::-1].copy(), lev_source[::-1].copy(), sfc_source, sfc_emis,
                  top_at_1=True)
 
     rtol = exact_rtol(rte3d)
@@ -282,7 +287,7 @@ def test_layers_above_the_box_are_lumped_into_its_top_cell(rte3d, nlay):
     and that answer is the closed-form one again.
     """
     tau_tot = 2.4
-    out = trace(rte3d, uniform(tau_tot/nlay, nlay), uniform(B, nlay),
+    out = trace(rte3d, uniform(tau_tot/nlay, nlay), uniform(B, nlay + 1),
                 np.zeros(NCOL), np.ones(NCOL), ppp=32768)
 
     # toa_up is at the top of the lumped cell, which is the top of the atmosphere.
@@ -314,23 +319,31 @@ def test_layers_above_the_box_are_lumped_into_its_top_cell(rte3d, nlay):
     assert out['tod_dn'].mean() > 0.1*expected
 
 
-def layer_fluxes(tau, lay_source):
-    """What each of a stack of isothermal layers emits out of the stack's two ends.
+def layer_fluxes(tau, b_bot, b_top):
+    """What a stack of layers emits out of the stack's two ends.
 
-    tau and lay_source are (nlay,) from the bottom up, over a black surface that emits
-    nothing and under empty space. A layer at source B between optical depths a and
-    a + t from an end sends pi*B*(2*E3(a) - 2*E3(a + t)) out of it, the exact angular
-    integral, so the sums are the exact downward flux out of the bottom and upward flux
-    out of the top.
+    tau, b_bot and b_top are (nlay,), from the bottom up: each layer's optical depth
+    and its source at its bottom and top edges. Over a black
+    surface that emits nothing and under empty space; within a layer the source is
+    linear in optical depth between its edges, which in a homogeneous layer is what
+    linear in height is. A layer between optical depths a and a + t from an end, at
+    source b at the near edge and slope s per unit optical depth, sends
+    pi*(2*b*(E3(a) - E3(a + t)) + 2*s*(E4(a) - E4(a + t) - t*E3(a + t))) out of it --
+    the integral of B(x)*2*E2(x) over the layer, with that of x*E2(x) being
+    -x*E3(x) - E4(x). The sums are the exact downward flux out of the bottom and the
+    exact upward flux out of the top.
     """
-    e3 = np.vectorize(exp_int_3)
+    e3 = np.vectorize(lambda x: exp_int(3, x))
+    e4 = np.vectorize(lambda x: exp_int(4, x))
     edges = np.concatenate([[0.], np.cumsum(tau)])
 
-    below = edges[:-1]
-    above = edges[-1] - edges[1:]
+    def out_of_end(a, b_near, b_far):
+        slope = (b_far - b_near)/tau
+        return np.pi*(2.*b_near*(e3(a) - e3(a + tau))
+                      + 2.*slope*(e4(a) - e4(a + tau) - tau*e3(a + tau))).sum()
 
-    dn = (np.pi*lay_source*(2.*e3(below) - 2.*e3(below + tau))).sum()
-    up = (np.pi*lay_source*(2.*e3(above) - 2.*e3(above + tau))).sum()
+    dn = out_of_end(edges[:-1], b_bot, b_top)
+    up = out_of_end(edges[-1] - edges[1:], b_top, b_bot)
 
     return dn, up
 
@@ -350,15 +363,15 @@ def test_the_lumped_cell_sends_down_what_the_air_above_does(rte3d):
     nlay = NZ + nlump
 
     tau_1d = np.concatenate([np.full(NZ - 1, 0.05), np.full(nlump + 1, 0.1)])
-    src_1d = np.linspace(120., 30., nlay)
+    src_1d = np.linspace(120., 30., nlay + 1)
     tau = tau_1d[:, None]*np.ones((nlay, NCOL))
-    lay_source = src_1d[:, None]*np.ones((nlay, NCOL))
+    lev_source = src_1d[:, None]*np.ones((nlay + 1, NCOL))
 
     # The lumped air alone, and the whole column.
-    lump_dn, lump_up = layer_fluxes(tau_1d[NZ - 1:], src_1d[NZ - 1:])
-    sfc_dn, toa_up = layer_fluxes(tau_1d, src_1d)
+    lump_dn, lump_up = layer_fluxes(tau_1d[NZ - 1:], src_1d[NZ - 1:-1], src_1d[NZ:])
+    sfc_dn, toa_up = layer_fluxes(tau_1d, src_1d[:-1], src_1d[1:])
 
-    args = (rte3d, tau, lay_source, np.zeros(NCOL), np.ones(NCOL))
+    args = (rte3d, tau, lev_source, np.zeros(NCOL), np.ones(NCOL))
     split = trace(*args, ppp=32768, independent_column=True,
                   lump_dn=np.full(NCOL, lump_dn), lump_up=np.full(NCOL, lump_up))
 
@@ -373,21 +386,52 @@ def test_the_lumped_cell_sends_down_what_the_air_above_does(rte3d):
     assert iso['toa_up'].mean() > 1.05*toa_up
 
 
+@pytest.mark.parametrize('tau_tot', [1.0, 32.0])
+def test_a_linear_source_is_emitted_where_it_is(rte3d, tau_tot):
+    """A temperature gradient, in closed form: the source linear in height throughout.
+
+    Within a cell the tracer emits at the mean of the two faces' sources, from a height
+    drawn in proportion to the source there. What leaves an optically thick slab comes
+    from the cells next to its faces, and from the face side of them, so a tracer that
+    emitted each cell's mean source uniformly would send too much out of the cold top
+    and too little out of the warm bottom. The closed form for the cells' mean is
+    computed alongside, to show that the test can tell the two apart.
+
+    The tolerances are five standard deviations over seeds. Few photons get out of
+    the thick slab's top, so that flux is the noisy one.
+    """
+    src_1d = np.linspace(200., 40., NZ + 1)
+    tau_1d = np.full(NZ, tau_tot/NZ)
+    out = trace(rte3d, uniform(tau_tot/NZ), src_1d[:, None]*np.ones((NZ + 1, NCOL)),
+                np.zeros(NCOL), np.ones(NCOL), ppp=262144, independent_column=True)
+
+    thick = tau_tot > 2.
+    sfc_dn, toa_up = layer_fluxes(tau_1d, src_1d[:-1], src_1d[1:])
+    assert out['tod_up'].mean() == pytest.approx(toa_up, rel=0.025 if thick else 0.002)
+    assert out['sfc_dn'].mean() == pytest.approx(sfc_dn, rel=0.0075 if thick else 0.002)
+
+    if thick:
+        # Twice the tolerance off at the top, for a source constant within each cell.
+        mean_1d = 0.5*(src_1d[:-1] + src_1d[1:])
+        _, toa_up_mean = layer_fluxes(tau_1d, mean_1d, mean_1d)
+        assert abs(toa_up_mean/toa_up - 1.) > 0.05
+
+
 def test_uniform_atmosphere_matches_the_plane_parallel_solver(rte3d):
     """On a horizontally uniform column the two solvers solve the same problem.
 
     The plane-parallel one integrates over zenith angle by three-point quadrature where
-    the tracer samples it, and it takes the source as linear in optical depth within a
-    layer where the tracer takes it as uniform. Neither difference amounts to much on a
-    profile this smooth, so they agree far more closely than the shortwave pair does.
+    the tracer samples it. Both take the source as linear in optical depth within a
+    layer, the tracer as linear in height, which in a homogeneous layer is the same, so
+    they agree far more closely than the shortwave pair does.
     """
-    lay_source = np.linspace(120., 40., NZ)[:, None]*np.ones((NZ, NCOL))
     lev_source = np.linspace(122.5, 37.5, NZ + 1)[:, None]*np.ones((NZ + 1, NCOL))
+    lay_source = 0.5*(lev_source[:-1] + lev_source[1:])
     sfc_source = np.full(NCOL, 125.)
     sfc_emis = np.ones(NCOL)
     tau = uniform(0.15)
 
-    out = trace(rte3d, tau, lay_source, sfc_source, sfc_emis, ppp=32768,
+    out = trace(rte3d, tau, lev_source, sfc_source, sfc_emis, ppp=32768,
                 independent_column=True)
 
     secants = np.stack([np.full((1, NCOL), d) for d in GAUSS_D])
@@ -415,13 +459,13 @@ def test_a_cold_cloud_shades_the_clear_sky_beside_it(rte3d):
     the lid were not there.
     """
     tau = uniform(0.02)
-    lay_source = uniform(B)
+    lev_source = uniform(B, NZ + 1)
 
     cloudy = (np.arange(NCOL) % NX) < NX//2
     tau[NZ//2:, cloudy] = 3.0
-    lay_source[NZ//2:, cloudy] = 5.0
+    lev_source[NZ//2:, cloudy] = 5.0
 
-    args = (tau, lay_source, np.full(NCOL, 120.), np.ones(NCOL))
+    args = (tau, lev_source, np.full(NCOL, 120.), np.ones(NCOL))
     three_d = trace(rte3d, *args, ppp=16384)
     columns = trace(rte3d, *args, ppp=16384, independent_column=True)
 
@@ -442,8 +486,8 @@ def test_the_seed_changes_the_noise_but_not_the_mean(rte3d):
     # As for the shortwave: a new seed per call keeps the noise from being a fixed
     # pattern when the same scene is traced every radiation step.
     tau = uniform(0.1)
-    lay_source, sfc_source, sfc_emis = uniform(100.0), np.full(NCOL, 150.0), np.full(NCOL, 1.0)
-    run = lambda **kw: column_net(trace(rte3d, tau, lay_source, sfc_source, sfc_emis, ppp=64, **kw))
+    lev_source, sfc_source, sfc_emis = uniform(100.0, NZ + 1), np.full(NCOL, 150.0), np.full(NCOL, 1.0)
+    run = lambda **kw: column_net(trace(rte3d, tau, lev_source, sfc_source, sfc_emis, ppp=64, **kw))
 
     a0, a1, a1_again, a2 = run(), run(seed=1), run(seed=1), run(seed=2)
 
@@ -472,7 +516,7 @@ def test_stretched_grid_isothermal_slab_matches_the_exponential_integral(rte3d):
     z_lev = stretched()
     tau = np.repeat((tau_tot*np.diff(z_lev)/z_lev[-1])[:, None], NCOL, axis=1)
 
-    out = trace(rte3d, tau, uniform(B), np.zeros(NCOL), np.ones(NCOL), ppp=32768,
+    out = trace(rte3d, tau, uniform(B, NZ + 1), np.zeros(NCOL), np.ones(NCOL), ppp=32768,
                 z_lev=z_lev)
 
     expected = np.pi*B*(1. - 2.*exp_int_3(tau_tot))
@@ -489,10 +533,10 @@ def test_stretched_grid_energy_budget_closes(rte3d, independent_column):
     """
     rng = np.random.default_rng(0)
     tau = rng.uniform(0.02, 0.3, (NZ, NCOL))
-    lay_source = rng.uniform(40., 120., (NZ, NCOL))
+    lev_source = rng.uniform(40., 120., (NZ + 1, NCOL))
     z_lev = stretched()
 
-    out = trace(rte3d, tau, lay_source, np.full(NCOL, 125.), np.full(NCOL, 0.9),
+    out = trace(rte3d, tau, lev_source, np.full(NCOL, 125.), np.full(NCOL, 0.9),
                 independent_column=independent_column, z_lev=z_lev)
 
     boundaries = out['tod_dn'] - out['tod_up'] + out['sfc_up'] - out['sfc_dn']
@@ -506,7 +550,7 @@ def test_stretched_grid_agrees_with_the_equal_one(rte3d):
 
     def run(z_lev):
         tau = np.repeat((k_abs*np.diff(z_lev))[:, None], NCOL, axis=1)
-        return trace(rte3d, tau, uniform(B), np.full(NCOL, B), np.ones(NCOL),
+        return trace(rte3d, tau, uniform(B, NZ + 1), np.full(NCOL, B), np.ones(NCOL),
                      ppp=16384, z_lev=z_lev)
 
     equal = run(Z_LEV)

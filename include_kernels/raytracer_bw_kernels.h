@@ -66,7 +66,9 @@ namespace Rt_bw_kernels
     struct Scene_lw
     {
         Geometry g;
-        Array_map_2d<const TF> source;      // (nz+1, ncol) [W/m2/sr], see Scratch
+        Array_map_2d<const TF> lev_source;  // (nz+1, ncol) [W/m2/sr], see Scratch
+        Array_map_2d<const TF> lump_source; // (2, ncol) [W/m2/sr], see Scratch
+        int k_lin = 0;                      // cells below this one are linear
         Array_map_1d<const TF> sfc_source;  // (ncol) [W/m2/sr]
         Array_map_1d<const TF> sfc_emis;    // (ncol)
         TF inc_dif = TF(0.);                // [W/m2]
@@ -304,7 +306,6 @@ namespace Rt_bw_kernels
                const TF s_min, Rand::Rng& rng)
     {
         const Geometry& g = s.g;
-        const int ktop = g.grid_cells.z - 1;
 
         TF radiance = TF(0.);
         TF weight = TF(1.);
@@ -374,10 +375,23 @@ namespace Rt_bw_kernels
                 const TF k_abs = Kokkos::min(b.k_null, Kokkos::max(TF(0.), optics.k_ext - k_sca_tot));
                 const TF f_abs = k_abs*b.k_null_inv;
 
-                // A ray travelling down into the top cell sees what it emits upward.
-                const int row = (k == ktop && direction.z < TF(0.)) ? ktop + 1 : k;
+                // The source where the ray collides, linear in height within the cell.
+                // A lumped top cell is homogeneous, and a ray travelling down into it
+                // sees what it emits upward.
+                TF source;
+                if (k < s.k_lin)
+                {
+                    const TF z_lo = g.z.face<dz_constant>(k);
+                    const TF z_hi = g.z.face<dz_constant>(k + 1);
+                    const TF f = Kokkos::min(TF(1.), Kokkos::max(TF(0.),
+                            (position.z - z_lo)/(z_hi - z_lo)));
+                    const TF b_lo = s.lev_source(k, ij);
+                    source = b_lo + f*(s.lev_source(k + 1, ij) - b_lo);
+                }
+                else
+                    source = s.lump_source(direction.z < TF(0.) ? 1 : 0, ij);
 
-                radiance += weight*f_abs*s.source(row, ij);
+                radiance += weight*f_abs*source;
 
                 weight *= TF(1.) - f_abs;
                 roulette(weight, rng);

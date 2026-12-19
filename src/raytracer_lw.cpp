@@ -17,6 +17,7 @@ namespace
     using Raytracer_lw::Vector;
     using Raytracer::from_count;
     using Raytracer::layer_of;
+    using Raytracer::mean_source;
     using Rt_common::tau_abs;
 
 
@@ -24,7 +25,8 @@ namespace
     // surface, rows 1 to nz the cells of the box from the bottom up, row nz+1 the top
     // boundary. Reference: get_emitted_power.
     //
-    // A cell radiates 4*pi*tau_abs*B; the surface radiates pi*emis*B into the
+    // A cell radiates 4*pi*tau_abs*B, with B the mean of the sources at its two faces,
+    // the source being linear in height between them; the surface radiates pi*emis*B into the
     // hemisphere above it, the same pi that Rte_lw::solver_2stream applies to the same
     // sfc_source. Everything here is per unit area, so no cell thickness appears: the
     // optical depth already carries it.
@@ -38,7 +40,7 @@ namespace
             const Array_map_2d<const TF>& ssa_gas,
             const Array_map_2d<const TF>& tau_cld,
             const Array_map_2d<const TF>& ssa_cld,
-            const Array_map_2d<const TF>& lay_source,
+            const Array_map_2d<const TF>& lev_source,
             const Array_map_1d<const TF>& sfc_source,
             const Array_map_1d<const TF>& sfc_emis,
             const TF inc_dif,
@@ -67,7 +69,7 @@ namespace
                 const int ilay = layer_of(k, nlay, top_at_1);
                 emission(k + 1, c0 + icol) = TF(4.*M_PI)
                         *tau_abs(tau_gas, ssa_gas, tau_cld, ssa_cld, clouds, cld_scatters, ilay, icol)
-                        *lay_source(ilay, icol);
+                        *mean_source(lev_source, ilay, icol);
             });
 
         // The top cell stands in for every layer above the box, so its emission is the
@@ -97,7 +99,7 @@ namespace
                     const int ilay = layer_of(k, nlay, top_at_1);
                     const TF t = tau_abs(tau_gas, ssa_gas, tau_cld, ssa_cld, clouds, cld_scatters, ilay, icol);
                     tau_sum += t;
-                    power += t*lay_source(ilay, icol);
+                    power += t*mean_source(lev_source, ilay, icol);
                 }
 
                 if (!split)
@@ -241,6 +243,7 @@ Raytracer_lw::Scratch Raytracer_lw::Scratch::make(const Grid& grid)
     s.cdf = Array_1d<double>(Kokkos::view_alloc("rt_lw_cdf", no_init),
                              std::size_t(grid.nz + 2)*ncol);
     s.lump_frac_dn = Array_1d<TF>(Kokkos::view_alloc("rt_lw_lump_frac_dn", no_init), ncol);
+    s.lev_source = Array_2d<TF>(Kokkos::view_alloc("rt_lw_lev_source", no_init), grid.nz + 1, ncol);
 
     s.toa_dn = Array_1d<Count>("rt_lw_toa_dn_count", ncol);
     s.toa_up = Array_1d<Count>("rt_lw_toa_up_count", ncol);
@@ -328,7 +331,7 @@ void Raytracer_lw::trace_rays(
         const Array_map_2d<const TF>& tau_cld,
         const Array_map_2d<const TF>& ssa_cld,
         const Array_map_2d<const TF>& asy_cld,
-        const Array_map_2d<const TF>& lay_source,
+        const Array_map_2d<const TF>& lev_source,
         const Array_map_1d<const TF>& sfc_source,
         const Array_map_1d<const TF>& sfc_emis,
         const TF inc_dif,
@@ -341,7 +344,7 @@ void Raytracer_lw::trace_rays(
     const int nlay = static_cast<int>(tau_gas.extent(0));
 
     bundle(grid, top_at_1, nlay, tau_gas, ssa_gas, tau_cld, ssa_cld, asy_cld,
-           lay_source, sfc_source, sfc_emis, inc_dif, lump_dn, lump_up, scratch);
+           lev_source, sfc_source, sfc_emis, inc_dif, lump_dn, lump_up, scratch);
 
     trace_bundled(grid, top_at_1, nlay, independent_column, photons_per_pixel, igpt,
                   sfc_emis, lump_dn.size() > 0, fluxes, scratch, seed);
@@ -357,7 +360,7 @@ void Raytracer_lw::bundle(
         const Array_map_2d<const TF>& tau_cld,
         const Array_map_2d<const TF>& ssa_cld,
         const Array_map_2d<const TF>& asy_cld,
-        const Array_map_2d<const TF>& lay_source,
+        const Array_map_2d<const TF>& lev_source,
         const Array_map_1d<const TF>& sfc_source,
         const Array_map_1d<const TF>& sfc_emis,
         const TF inc_dif,
@@ -379,8 +382,9 @@ void Raytracer_lw::bundle(
                 "lump_dn and lump_up are for a lumped top cell, and nothing was lumped");
 
     bundle_emission(grid, top_at_1, nlay, tau_gas, ssa_gas, tau_cld, ssa_cld,
-                    lay_source, sfc_source, sfc_emis, inc_dif, lump_dn, lump_up,
+                    lev_source, sfc_source, sfc_emis, inc_dif, lump_dn, lump_up,
                     scratch.emission, scratch.lump_frac_dn, c0, ncol);
+    Raytracer::bundle_lev_source(grid, top_at_1, nlay, lev_source, scratch.lev_source, c0, ncol);
 }
 
 
@@ -437,6 +441,8 @@ void Raytracer_lw::trace_bundled(
     if (split)
         scene.lump_frac_dn = Array_map_1d<const TF>(scratch.lump_frac_dn.data(), ncol);
 
+    scene.lev_source = Array_map_2d<const TF>(scratch.lev_source.data(), grid.nz + 1, ncol);
+    scene.k_lin = lumped ? grid.nz - 1 : grid.nz;
     scene.cdf = Array_map_1d<const double>(scratch.cdf.data(), nslot);
     scene.nslot = nslot;
 

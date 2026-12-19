@@ -1235,7 +1235,7 @@ int Solver::solve_lw_rt(
                         grid, top_at_1, nlay,
                         state.tau, Array_map_2d<const TF>(),
                         cloud.tau, cloud.ssa, cloud.g,
-                        state.lay_source, state.sfc_source,
+                        state.lev_source, state.sfc_source,
                         sfc_emis_gpt(igpt, b),
                         TF(0.), lump.dn, lump.up,
                         scratch, c0, nvalid);
@@ -1440,13 +1440,13 @@ void Solver::solve_lw_bw(
                     grid, top_at_1, nlay,
                     state.tau, Array_map_2d<const TF>(),
                     cloud.tau, cloud.ssa, cloud.g,
-                    state.lay_source, state.sfc_source,
+                    state.lev_source, state.sfc_source,
                     lump.dn, lump.up,
                     scratch, c0, nvalid);
         }
 
         Raytracer_bw::trace_bundled_lw(
-                grid, camera, photons_per_pixel, igpt, sfc_emis_box(igpt), TF(0.),
+                grid, nlay, camera, photons_per_pixel, igpt, sfc_emis_box(igpt), TF(0.),
                 radiance, scratch, seed);
     }
 }
