@@ -40,6 +40,10 @@ photons-per-pixel = 256
 # column solver. Useful for telling the two-stream's error from the third dimension's.
 independent-column = false
 
+# A radiance image from the backward ray tracer, with the camera of [camera], written
+# as sw_radiance (cam_y, cam_x) in W/m2/sr. Needs the grid, as raytracing does.
+camera = false
+
 [longwave]
 # The same two solvers for the longwave, chosen the same way.
 plane-parallel = true
@@ -57,6 +61,36 @@ scattering = false
 # fraction of the cell size; 0 traces the whole spectrum, 1 is what rte-rrtmgp-cpp
 # uses. Ray tracer only.
 min-mfp-grid-ratio = 0.0
+
+# A radiance image from the backward ray tracer, written as lw_radiance.
+camera = false
+
+[camera]
+# The camera of the backward tracer, used by whichever band has camera = true.
+# type is "toa" -- parallel rays down from the top of the box, a pixel per patch of
+# the domain -- "rectangular", a pinhole camera, or "fisheye", an all-sky lens. The
+# image is ny rows of nx pixels.
+type = "toa"
+nx = 64
+ny = 64
+
+# Where a rectangular or fisheye camera stands, (x, y, z) in metres from the box's
+# origin. A camera above the box looks at it from outside.
+position = [0.0, 0.0, 0.0]
+
+# Which way it looks, in degrees: yaw turns the view from +x about the vertical,
+# pitch tips it down from the horizontal (90 is straight down, -90 straight up), roll
+# turns the picture about the view axis.
+yaw = 0.0
+pitch = 90.0
+roll = 0.0
+
+# Field of view in degrees: across the wider side of a rectangular camera, or twice
+# the widest angle off the axis of a fisheye (180 is a hemisphere). Unused by "toa".
+fov = 0.0
+
+# Rays per pixel per g-point.
+photons-per-pixel = 64
 
 [files]
 # Bare names are looked up in extern/rrtmgp-data; anything with a separator in it is

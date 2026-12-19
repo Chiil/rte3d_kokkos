@@ -199,3 +199,50 @@ def test_solve_lw_rt(rte3d, case, scattering, min_mfp_grid_ratio, lumped):
     ref = solve(0)
     for n in BLOCKS:
         assert_same(ref, solve(n))
+
+
+def test_solve_sw_bw(rte3d, case):
+    atm, bands = case
+    b = bands['sw']
+
+    solar = np.array(b['kdist'].solar_source, dtype=np.float64)
+    camera = rte3d.Camera('rectangular', 6, 4, position=(50., 80., 9000.),
+                          yaw=30., pitch=50., fov=70.)
+
+    def solve(n_col_block):
+        return rte3d.solve_sw_bw(
+            b['kdist'], b['gas_concs'], atm['top_at_1'],
+            atm['play'], atm['plev'], atm['tlay'],
+            mu0=0.6, azi=0.3, sfc_alb_dir=np.full((1, atm['ncol']), 0.07),
+            toa_src=solar, camera=camera, photons_per_pixel=8, seed=5,
+            n_col_block=n_col_block, **lumped_grid(atm), **clouds(b, atm))
+
+    ref = solve(0)
+    for n in BLOCKS:
+        assert_same(ref, solve(n))
+
+
+@pytest.mark.parametrize('scattering, lumped', [
+    (False, True),
+    (True, True),
+    (False, False),
+])
+def test_solve_lw_bw(rte3d, case, scattering, lumped):
+    atm, bands = case
+    b = bands['lw']
+    ncol = atm['ncol']
+    camera = rte3d.Camera('toa', 5, 4, pitch=70., yaw=-20.)
+
+    def solve(n_col_block):
+        return rte3d.solve_lw_bw(
+            b['kdist'], b['gas_concs'], atm['top_at_1'],
+            atm['play'], atm['plev'], atm['tlay'], atm['tlev'], atm['tsfc'],
+            sfc_emis=np.full((1, ncol), 0.98),
+            secants=np.full((1, ncol), 1.66), weights=np.array([1.0]),
+            scattering=scattering, camera=camera,
+            photons_per_pixel=8, seed=5, n_col_block=n_col_block,
+            **(lumped_grid(atm) if lumped else atm['grid']), **clouds(b, atm))
+
+    ref = solve(0)
+    for n in BLOCKS:
+        assert_same(ref, solve(n))

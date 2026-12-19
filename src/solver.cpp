@@ -7,6 +7,7 @@
 #include "gas_optics.h"
 #include "optical_props.h"
 #include "raytracer.h"
+#include "raytracer_bw.h"
 #include "rte_lw.h"
 #include "rte_sw.h"
 #include "solver.h"
@@ -874,6 +875,100 @@ void Solver::solve_sw(
 }
 
 
+namespace
+{
+    // The plane-parallel solve of the air lumped into a ray-tracing box's top cell, on
+    // its own, over a black floor that emits nothing: what it sends down out of its
+    // bottom and up out of its top, which the tracers' lumped cell then reproduces.
+    // Shared by the forward and the backward longwave tracers, which lump the same air
+    // the same way. See Solver::solve_lw_rt.
+    //
+    // The lumped layers are nz-1 upward from the surface: the top nlump of the arrays
+    // stored bottom-up, the first nlump stored top-down. The solve writes the first
+    // nlump+1 rows of the state's g-point flux arrays, and dn and up are rows of them:
+    // the bottom of the lumped air and its top. Both are empty when nothing is lumped.
+    struct Lumped_air
+    {
+        bool lumped = false;
+        bool top_at_1 = false;
+        int nlump = 0, nblk = 0, off = 0;
+        Array_1d<TF> floor_source, floor_emis;   // (nblk) the black, cold floor
+        Array_map_2d<TF> flux_up, flux_dn;        // (nlump+1, nblk)
+        Array_map_1d<const TF> dn, up;            // (nblk), may be empty
+
+        Lumped_air(const Solver::Solve_state& state, const int nlay, const int nz,
+                   const int nblk, const bool top_at_1) :
+            lumped(nlay > nz), top_at_1(top_at_1), nlump(nlay - nz + 1), nblk(nblk),
+            off(top_at_1 ? 0 : nz - 1)
+        {
+            if (!lumped)
+                return;
+
+            floor_source = Array_1d<TF>("lump_sfc_source", nblk);
+            floor_emis = Array_1d<TF>("lump_sfc_emis", nblk);
+            Kokkos::deep_copy(floor_emis, TF(1.));
+
+            flux_up = Array_map_2d<TF>(state.flux_up.data(), nlump + 1, nblk);
+            flux_dn = Array_map_2d<TF>(state.flux_dn.data(), nlump + 1, nblk);
+
+            const int lev_bot = top_at_1 ? nlump : 0;
+            const int lev_top = top_at_1 ? 0 : nlump;
+            dn = Array_map_1d<const TF>(state.flux_dn.data() + lev_bot*nblk, nblk);
+            up = Array_map_1d<const TF>(state.flux_up.data() + lev_top*nblk, nblk);
+        }
+
+        // The lumped rows of one of the state's (nlay, nblk) or (nlev, nblk) arrays.
+        template<typename View>
+        auto rows(const View& v, const int n) const
+        {
+            using T = typename View::value_type;
+            return v.size() > 0 ? Array_map_2d<T>(v.data() + off*nblk, n, nblk)
+                                : Array_map_2d<T>();
+        }
+
+        // Solve one g-point, whose gas optics and Planck sources are in the state. The
+        // clouds go into the optical depth for the solve and come out again for the
+        // tracer, which keeps gas and cloud apart.
+        void solve(
+                const Kdist_gas& k, const Solver::Solve_state& state,
+                const Solver::Atmosphere& atm, const int igpt,
+                const Solver::Cloud_band& cloud, const bool scattering,
+                const Array_2d<const TF>& secants, const Array_1d<const TF>& weights) const
+        {
+            if (!lumped)
+                return;
+
+            const bool cloudy = cloud.tau.size() > 0;
+            add_clouds_lw(state, cloud, scattering);
+
+            const Source_func_lw sources{
+                    rows(state.lay_source, nlump), rows(state.lev_source, nlump + 1),
+                    Array_map_1d<TF>(floor_source.data(), nblk), Array_map_1d<TF>()};
+            const auto emis = Array_map_1d<const TF>(floor_emis.data(), nblk);
+
+            if (scattering)
+                Rte_lw::solver_2stream(
+                        top_at_1, rows(state.tau, nlump), rows(state.ssa, nlump),
+                        rows(state.g, nlump), sources,
+                        emis, Array_map_1d<const TF>(),
+                        Flux_sink{flux_up}, Flux_sink{flux_dn},
+                        state.lw_2stream);
+            else
+                Rte_lw::solver_noscat(
+                        top_at_1, secants, weights, rows(state.tau, nlump), sources,
+                        emis, Array_map_1d<const TF>(),
+                        Flux_sink{flux_up}, Flux_sink{flux_dn},
+                        Array_2d<TF>(), state.lw_noscat);
+
+            if (cloudy)
+                Gas_optics::compute_tau_lw(
+                        k, state.interp, atm.play, atm.tlay, state.col_gas, igpt,
+                        state.tau, state.pfrac);
+        }
+    };
+}
+
+
 void Solver::solve_sw_rt(
         const Kdist_gas& k,
         const Gas_concs& gas_concs,
@@ -1079,40 +1174,7 @@ int Solver::solve_lw_rt(
     // the air emits does not depend on what passes through it; with scattering clouds
     // above the box it leaves out what they would send back of the box's own
     // radiation, which the tracer's lumped cell then scatters itself.
-    //
-    // The lumped layers are nz-1 upward from the surface: the top nlump of the arrays
-    // stored bottom-up, the first nlump stored top-down.
-    const bool lumped = nlay > nz;
-    const int nlump = nlay - nz + 1;
-    const int lump_off = top_at_1 ? 0 : nz - 1;
-
-    const auto lump = [=](const auto& v, const int rows)
-    {
-        using T = typename std::decay_t<decltype(v)>::value_type;
-        return v.size() > 0 ? Array_map_2d<T>(v.data() + lump_off*nblk, rows, nblk)
-                            : Array_map_2d<T>();
-    };
-
-    // The black, cold floor under the lumped air.
-    Array_1d<TF> lump_sfc_source;
-    Array_1d<TF> lump_sfc_emis;
-    if (lumped)
-    {
-        lump_sfc_source = Array_1d<TF>("lump_sfc_source", nblk);
-        lump_sfc_emis = Array_1d<TF>("lump_sfc_emis", nblk);
-        Kokkos::deep_copy(lump_sfc_emis, TF(1.));
-    }
-
-    // That solve writes the first nlump+1 rows of the g-point flux arrays, and the two
-    // the tracer wants are rows of them: the bottom of the lumped air and its top.
-    const Array_map_2d<TF> lump_flux_up(state.flux_up.data(), nlump + 1, nblk);
-    const Array_map_2d<TF> lump_flux_dn(state.flux_dn.data(), nlump + 1, nblk);
-    const int lump_lev_bot = top_at_1 ? nlump : 0;
-    const int lump_lev_top = top_at_1 ? 0 : nlump;
-    const auto lump_dn = Array_map_1d<const TF>(
-            lumped ? state.flux_dn.data() + lump_lev_bot*nblk : nullptr, lumped ? nblk : 0);
-    const auto lump_up = Array_map_1d<const TF>(
-            lumped ? state.flux_up.data() + lump_lev_top*nblk : nullptr, lumped ? nblk : 0);
+    const Lumped_air lump(state, nlay, nz, nblk, top_at_1);
 
     fluxes.zero();
 
@@ -1167,37 +1229,7 @@ int Solver::solve_lw_rt(
                         k, atm_b.tlay, atm_b.tlev, atm_b.tsfc, state.sfc_lay, igpt,
                         state.sources(), state.pfrac);
 
-                if (lumped)
-                {
-                    // The clouds go into the optical depth for the solve, and come out
-                    // again for the tracer, which keeps gas and cloud apart.
-                    const bool cloudy = cloud.tau.size() > 0;
-                    add_clouds_lw(state, cloud, scattering);
-
-                    const Source_func_lw lump_sources{
-                            lump(state.lay_source, nlump), lump(state.lev_source, nlump + 1),
-                            Array_map_1d<TF>(lump_sfc_source.data(), nblk), Array_map_1d<TF>()};
-                    const auto floor_emis = Array_map_1d<const TF>(lump_sfc_emis.data(), nblk);
-
-                    if (scattering)
-                        Rte_lw::solver_2stream(
-                                top_at_1, lump(state.tau, nlump), lump(state.ssa, nlump),
-                                lump(state.g, nlump), lump_sources,
-                                floor_emis, Array_map_1d<const TF>(),
-                                Flux_sink{lump_flux_up}, Flux_sink{lump_flux_dn},
-                                state.lw_2stream);
-                    else
-                        Rte_lw::solver_noscat(
-                                top_at_1, secants_b, weights, lump(state.tau, nlump), lump_sources,
-                                floor_emis, Array_map_1d<const TF>(),
-                                Flux_sink{lump_flux_up}, Flux_sink{lump_flux_dn},
-                                Array_2d<TF>(), state.lw_noscat);
-
-                    if (cloudy)
-                        Gas_optics::compute_tau_lw(
-                                k, state.interp, atm_b.play, atm_b.tlay, state.col_gas, igpt,
-                                state.tau, state.pfrac);
-                }
+                lump.solve(k, state, atm_b, igpt, cloud, scattering, secants_b, weights);
 
                 Raytracer_lw::bundle(
                         grid, top_at_1, nlay,
@@ -1205,7 +1237,7 @@ int Solver::solve_lw_rt(
                         cloud.tau, cloud.ssa, cloud.g,
                         state.lay_source, state.sfc_source,
                         sfc_emis_gpt(igpt, b),
-                        TF(0.), lump_dn, lump_up,
+                        TF(0.), lump.dn, lump.up,
                         scratch, c0, nvalid);
             }
             else
@@ -1229,8 +1261,176 @@ int Solver::solve_lw_rt(
             Raytracer_lw::trace_bundled(
                     grid, top_at_1, nlay, independent_column, photons_per_pixel, igpt,
                     blocks.single() ? sfc_emis_gpt(igpt) : sfc_emis_box(igpt),
-                    lumped, fluxes, scratch, seed);
+                    lump.lumped, fluxes, scratch, seed);
     }
 
     return traced;
+}
+
+
+void Solver::solve_sw_bw(
+        const Kdist_gas& k,
+        const Gas_concs& gas_concs,
+        const Atmosphere& atm,
+        const bool top_at_1,
+        const Raytracer::Grid& grid,
+        const Raytracer_bw::Camera& camera,
+        const int photons_per_pixel,
+        const TF mu0,
+        const TF azi,
+        const Array_1d_h<const TF>& toa_src,
+        const Array_2d<const TF>& sfc_alb_dir,
+        const Array_1d<const int>& sfc_type,
+        const Cloud_input& clouds,
+        const Array_2d<TF>& radiance,
+        const unsigned int seed,
+        const int n_col_block)
+{
+    const int ngpt = static_cast<int>(k.kmajor.extent(0));
+    const int nlay = static_cast<int>(atm.play.extent(0));
+    const int ncol = static_cast<int>(atm.play.extent(1));
+
+    const Blocks blocks(ncol, n_col_block);
+
+    Solve_state state = allocate_state(
+            k, nlay, blocks.nblk, false, false, Array_1d<const TF>(), false, false,
+            atm.col_dry.size() == 0);
+    state.col_gas = Gas_optics::make_col_gas(gas_concs, k.gas_names, nlay, ncol);
+    const auto scratch = Raytracer_bw::Scratch::make(grid);
+
+    Block_atmosphere atm_blocks(atm, blocks);
+    Block_clouds cloud_blocks(clouds, nlay, blocks);
+
+    if (blocks.single())
+        fill_state(k, atm, 0, state);
+
+    Kokkos::deep_copy(radiance, TF(0.));
+
+    Cloud_band cloud;
+    int cloud_ibnd = -1;
+
+    Gpt_bc sfc_alb_dir_gpt(sfc_alb_dir, ngpt, ncol, "sfc_alb_dir");
+
+    for (int igpt=0; igpt<ngpt; ++igpt)
+    {
+        for (int b=0; b<blocks.nblock; ++b)
+        {
+            const Atmosphere atm_b = atm_blocks(blocks, b);
+            const Cloud_input& clouds_b = cloud_blocks(blocks, b);
+
+            if (!blocks.single())
+            {
+                fill_state(k, atm_b, blocks.c0(b), state);
+                cloud_ibnd = -1;
+            }
+
+            gas_optics_sw_gpt(k, state, atm_b, igpt, false);
+            enter_band(clouds_b, k.gpt_band_h(igpt), cloud_ibnd, cloud);
+
+            Raytracer::bundle_optics(
+                    grid, top_at_1, nlay, state.tau, state.ssa, cloud.tau, cloud.ssa, cloud.g,
+                    scratch.optics, blocks.c0(b), blocks.nvalid(b));
+            Raytracer::bundle_optics_tod(
+                    grid, top_at_1, nlay, state.tau, state.ssa, cloud.tau, cloud.ssa, cloud.g,
+                    scratch.optics, blocks.c0(b), blocks.nvalid(b));
+        }
+
+        Raytracer_bw::trace_bundled_sw(
+                grid, camera, photons_per_pixel, igpt,
+                sfc_alb_dir_gpt(igpt),
+                Array_map_1d<const int>(sfc_type.data(), sfc_type.extent(0)),
+                mu0, azi, toa_src(igpt)*mu0, TF(0.),
+                radiance, scratch, seed);
+    }
+}
+
+
+void Solver::solve_lw_bw(
+        const Kdist_gas& k,
+        const Gas_concs& gas_concs,
+        const Atmosphere& atm,
+        const bool top_at_1,
+        const Raytracer::Grid& grid,
+        const Raytracer_bw::Camera& camera,
+        const int photons_per_pixel,
+        const Array_2d<const TF>& sfc_emis,
+        const Array_2d<const TF>& secants,
+        const Array_1d<const TF>& weights,
+        const Cloud_input& clouds,
+        const bool scattering,
+        const Array_2d<TF>& radiance,
+        const unsigned int seed,
+        const int n_col_block)
+{
+    const int ngpt = static_cast<int>(k.kmajor.extent(0));
+    const int nlay = static_cast<int>(atm.play.extent(0));
+    const int ncol = static_cast<int>(atm.play.extent(1));
+
+    const Blocks blocks(ncol, n_col_block);
+    const int nblk = blocks.nblk;
+
+    // The plane-parallel solver is only for the air lumped into the top cell, so its
+    // working set is only wanted when there is any.
+    const bool lumped = nlay > grid.nz;
+    Solve_state state = allocate_state(
+            k, nlay, nblk, true, false, weights, scattering, lumped, atm.col_dry.size() == 0);
+    state.col_gas = Gas_optics::make_col_gas(gas_concs, k.gas_names, nlay, ncol);
+    const auto scratch = Raytracer_bw::Scratch::make(grid);
+
+    Block_atmosphere atm_blocks(atm, blocks);
+    Block_2d secants_blocks(secants, static_cast<int>(secants.extent(0)), blocks, "secants_block");
+    Block_clouds cloud_blocks(clouds, nlay, blocks);
+
+    // The tracer reads the surface of the whole box.
+    Gpt_bc sfc_emis_box(sfc_emis, ngpt, ncol, "sfc_emis");
+
+    const Lumped_air lump(state, nlay, grid.nz, nblk, top_at_1);
+
+    if (blocks.single())
+        fill_state(k, atm, 0, state);
+
+    Kokkos::deep_copy(radiance, TF(0.));
+
+    Cloud_band cloud;
+    int cloud_ibnd = -1;
+
+    for (int igpt=0; igpt<ngpt; ++igpt)
+    {
+        for (int b=0; b<blocks.nblock; ++b)
+        {
+            const int c0 = blocks.c0(b);
+            const int nvalid = blocks.nvalid(b);
+
+            const Atmosphere atm_b = atm_blocks(blocks, b);
+            const Array_2d<const TF> secants_b = secants_blocks(blocks, b);
+            const Cloud_input& clouds_b = cloud_blocks(blocks, b);
+
+            if (!blocks.single())
+            {
+                fill_state(k, atm_b, c0, state);
+                cloud_ibnd = -1;
+            }
+
+            gas_optics_lw_gpt(k, state, atm_b, igpt);
+            enter_band(clouds_b, k.gpt_band_h(igpt), cloud_ibnd, cloud);
+
+            Gas_optics::compute_planck_source(
+                    k, atm_b.tlay, atm_b.tlev, atm_b.tsfc, state.sfc_lay, igpt,
+                    state.sources(), state.pfrac);
+
+            lump.solve(k, state, atm_b, igpt, cloud, scattering, secants_b, weights);
+
+            Raytracer_bw::bundle_lw(
+                    grid, top_at_1, nlay,
+                    state.tau, Array_map_2d<const TF>(),
+                    cloud.tau, cloud.ssa, cloud.g,
+                    state.lay_source, state.sfc_source,
+                    lump.dn, lump.up,
+                    scratch, c0, nvalid);
+        }
+
+        Raytracer_bw::trace_bundled_lw(
+                grid, camera, photons_per_pixel, igpt, sfc_emis_box(igpt), TF(0.),
+                radiance, scratch, seed);
+    }
 }

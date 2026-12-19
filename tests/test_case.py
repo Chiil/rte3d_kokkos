@@ -353,6 +353,52 @@ def test_run_case_with_both_shortwave_solvers(rte3d, tmp_path, monkeypatch):
 
 
 @requires_data
+def test_run_case_takes_camera_images(rte3d, tmp_path, monkeypatch):
+    """[camera] and camera = true give each band a radiance image in the output, on the
+    camera's own pixels. The longwave one is checked against the plane-parallel solve
+    of the same run: pi times the radiance straight down is within a few tens of
+    percent of the outgoing flux, which is that radiance's angular mean."""
+    import sys
+
+    import xarray as xr
+
+    make_input, run_case = case_scripts()
+
+    monkeypatch.chdir(tmp_path)
+    make_input.make_input('camcase_input.nc', nx=NX, ny=NY, nlay=NLAY)
+
+    (tmp_path/'camcase.toml').write_text(
+        '[shortwave]\n'
+        'plane-parallel = false\n'
+        'camera = true\n'
+        '\n'
+        '[longwave]\n'
+        'plane-parallel = true\n'
+        'camera = true\n'
+        '\n'
+        '[camera]\n'
+        'type = "toa"\n'
+        'nx = 6\n'
+        'ny = 5\n'
+        'pitch = 90.0\n'
+        'photons-per-pixel = 16\n')
+
+    monkeypatch.setattr(sys, 'argv', ['run_case.py', 'camcase'])
+    assert run_case.main() == 0
+
+    out = xr.open_dataset(tmp_path/'camcase_output.nc')
+
+    for band in ('lw', 'sw'):
+        image = out[f'{band}_radiance']
+        assert image.dims == ('cam_y', 'cam_x')
+        assert image.shape == (5, 6)
+        assert np.all(np.isfinite(image)) and np.all(image > 0.0)
+
+    olr = float(out['lw_flux_up'][-1].mean())
+    assert np.pi*float(out['lw_radiance'].mean()) == pytest.approx(olr, rel=0.3)
+
+
+@requires_data
 def test_the_lumped_top_cell_carries_the_air_above_exactly(rte3d, tmp_path, monkeypatch):
     """With the tracer's whole spectrum on its plane-parallel fallback, the box is the
     full column's own solve.

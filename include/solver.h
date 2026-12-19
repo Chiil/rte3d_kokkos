@@ -4,6 +4,7 @@
 #include "gas_concs.h"
 #include "gas_optics.h"
 #include "raytracer.h"
+#include "raytracer_bw.h"
 #include "raytracer_lw.h"
 #include "rte_lw.h"
 #include "rte_sw.h"
@@ -326,6 +327,51 @@ namespace Solver
             const Raytracer_lw::Fluxes_lw& fluxes,
             const unsigned int seed = 0,          // photon paths, see Raytracer::trace_rays
             const int n_col_block = 0);           // as for solve_lw
+
+    // The whole shortwave spectrum through the backward tracer: a radiance image of
+    // the box from a camera, summed over g-points [W/m2/sr]. The inputs are those of
+    // solve_sw_rt, and so is the scene each g-point is traced through. radiance is
+    // (camera.ny, camera.nx) and is overwritten. See Raytracer_bw::trace_rays_sw.
+    void solve_sw_bw(
+            const Kdist_gas& k,
+            const Gas_concs& gas_concs,
+            const Atmosphere& atm,
+            const bool top_at_1,
+            const Raytracer::Grid& grid,
+            const Raytracer_bw::Camera& camera,
+            const int photons_per_pixel,
+            const TF mu0,
+            const TF azi,
+            const Array_1d_h<const TF>& toa_src,      // (ngpt), on the host
+            const Array_2d<const TF>& sfc_alb_dir,    // (ngpt|1, ncol|1)
+            const Array_1d<const int>& sfc_type,      // (ncol)
+            const Cloud_input& clouds,
+            const Array_2d<TF>& radiance,             // (camera.ny, camera.nx)
+            const unsigned int seed = 0,
+            const int n_col_block = 0);
+
+    // The same for the longwave, with the inputs of solve_lw_rt. Every g-point is
+    // traced: an image has nothing a plane-parallel solve could stand in for, so there
+    // is no min_mfp_grid_ratio. The air lumped into the top cell is solved
+    // plane-parallel first, as solve_lw_rt does it, with secants and weights or with
+    // the two-stream solver when scattering, and the cell shows each direction what
+    // that air sends that way.
+    void solve_lw_bw(
+            const Kdist_gas& k,
+            const Gas_concs& gas_concs,
+            const Atmosphere& atm,
+            const bool top_at_1,
+            const Raytracer::Grid& grid,
+            const Raytracer_bw::Camera& camera,
+            const int photons_per_pixel,
+            const Array_2d<const TF>& sfc_emis,   // (ngpt|1, ncol|1)
+            const Array_2d<const TF>& secants,    // (nmus, ncol), for the lumped air
+            const Array_1d<const TF>& weights,    // (nmus)
+            const Cloud_input& clouds,
+            const bool scattering,
+            const Array_2d<TF>& radiance,         // (camera.ny, camera.nx)
+            const unsigned int seed = 0,
+            const int n_col_block = 0);
 
     void init_python_bindings(py::module_& m);
 }

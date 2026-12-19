@@ -348,6 +348,66 @@ def solve_sw_rt(rte3d, kdist, gas_concs, atm, gpt_band, cloud_optics=None,
         col_dry=atm.get('col_dry'), **atm['grid'], **cloud_args(cloud_optics, atm))
 
 
+def require_grid(atm):
+    if atm.get('grid') is None:
+        raise SystemExit(
+            'The ray tracer needs the Cartesian grid: give x, xh, y, yh, z and zh in '
+            'the input file. cases/make_input.py writes them.')
+
+
+def make_camera(rte3d, settings):
+    """A camera from a settings dict, as run_case.py reads it from [camera]."""
+    return rte3d.Camera(
+        settings['type'], settings['nx'], settings['ny'],
+        position=tuple(float(v) for v in settings['position']),
+        yaw=settings['yaw'], pitch=settings['pitch'], roll=settings['roll'],
+        fov=settings['fov'])
+
+
+def solve_lw_bw(rte3d, kdist, gas_concs, atm, gpt_band, camera, cloud_optics=None,
+                photons_per_pixel=64, scattering=False, delta_cloud=False):
+    """A longwave radiance image of the case from camera, by the backward tracer.
+
+    The scene is solve_lw_rt's: the same gas optics, clouds and lumped top cell.
+    Returns lw_radiance, (camera.ny, camera.nx) in W/m2/sr, summed over the spectrum.
+    """
+    require_grid(atm)
+
+    return rte3d.solve_lw_bw(
+        kdist, gas_concs, atm['top_at_1'],
+        atm['play'], atm['plev'], atm['tlay'], atm['tlev'], atm['tsfc'],
+        sfc_emis=expand_bands(atm['sfc_emis'], gpt_band),
+        secants=np.full((1, atm['ncol']), LW_SECANT),
+        weights=np.array([1.0]),
+        camera=camera, scattering=scattering,
+        photons_per_pixel=photons_per_pixel, delta_cloud=delta_cloud,
+        col_dry=atm.get('col_dry'), **atm['grid'], **cloud_args(cloud_optics, atm))
+
+
+def solve_sw_bw(rte3d, kdist, gas_concs, atm, gpt_band, camera, cloud_optics=None,
+                delta_cloud=True, photons_per_pixel=64):
+    """A shortwave radiance image of the case from camera, by the backward tracer.
+
+    One sun for the whole domain, read from the first column, as for solve_sw_rt.
+    Returns sw_radiance, (camera.ny, camera.nx) in W/m2/sr, summed over the spectrum.
+    """
+    require_grid(atm)
+
+    solar = np.array(kdist.solar_source, dtype=np.float64)
+    toa_src = solar*scaling(kdist, atm)[0]
+
+    return rte3d.solve_sw_bw(
+        kdist, gas_concs, atm['top_at_1'],
+        atm['play'], atm['plev'], atm['tlay'],
+        mu0=float(atm['mu0'][0]),
+        azi=float(atm['azi'][0]) if 'azi' in atm else 0.0,
+        sfc_alb_dir=expand_bands(atm['sfc_alb_dir'], gpt_band),
+        sfc_type=atm.get('sfc_type'),
+        toa_src=toa_src, camera=camera,
+        photons_per_pixel=photons_per_pixel, delta_cloud=delta_cloud,
+        col_dry=atm.get('col_dry'), **atm['grid'], **cloud_args(cloud_optics, atm))
+
+
 def scaling(kdist, atm):
     """Per-column factor on the k-distribution's own solar source.
 

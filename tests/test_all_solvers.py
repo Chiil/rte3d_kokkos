@@ -191,7 +191,7 @@ def les(rte3d, tmp_path_factory):
 
     _, run_case = case_scripts()
 
-    switches, files, _, longwave = run_case.read_settings(LES_TOML)
+    switches, files, _, longwave, _ = run_case.read_settings(LES_TOML)
     for name in ('gas_lw', 'gas_sw', 'cloud_lw', 'cloud_sw'):
         files[name] = run_case.coefficients(name, files)
 

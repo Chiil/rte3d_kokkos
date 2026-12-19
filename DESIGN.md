@@ -64,15 +64,17 @@ coefficient file contains them. Aerosol optics is not started.
 | `include_kernels/raytracer_kernels.h` | the shortwave photon walk |
 | `include_kernels/raytracer_lw_kernels.h` | the longwave photon walk and the emitter search |
 | `include/random.h` | the backend's generators, behind one interface |
+| `include/raytracer_bw.h` | the backward tracers: the camera, and `trace_rays_lw` / `trace_rays_sw` into a radiance image |
+| `include_kernels/raytracer_bw_kernels.h` | the camera rays and the two backward walks |
 
 A forward, three-dimensional, null-collision tracer, after `raytracer_sw.cu` in
 rte-rrtmgp-cpp. `Solver::solve_sw_rt` drives it the way `solve_sw` drives the
 two-stream solver: same gas optics, same cloud properties, one g-point at a time, only
 the transport differs. Aerosols and the Mie phase function are left out — clouds
 scatter as Henyey-Greenstein with the asymmetry parameter the RRTMGP tables give,
-gases as Rayleigh — and the backward-camera tracer is not started. The surface reflects
-per column as Lambertian, as specular water with the Fresnel reflectance, or as water
-with a Lambertian albedo on what enters it (`sfc_type`, after rte-rrtmgp-cpp #82).
+gases as Rayleigh. The surface reflects per column as Lambertian, as specular water
+with the Fresnel reflectance, or as water with a Lambertian albedo on what enters it
+(`sfc_type`, after rte-rrtmgp-cpp #82).
 
 `Solver::solve_lw_rt` drives the longwave tracer the same way. Its photons are emitted
 by every cell, the surface and the top boundary in proportion to the local source, and
@@ -97,6 +99,23 @@ dimension moves around, not a discrepancy. On the LES cloud field both tracers r
 to 2.5 times faster than rte-rrtmgp-cpp's and agree with it to 0.04 percent on the
 shortwave boundary fluxes; [`cases/RESULTS.md`](cases/RESULTS.md#les_cloudfield) has the
 timings and the comparison.
+
+The backward tracers of `include/raytracer_bw.h` look at the same scene from a camera:
+a fisheye, a rectangular pinhole or parallel rays from the top of the box, after
+`raytracer_bw_lw.cu` and `raytracer_bw_sw.cu` in rte-rrtmgp-cpp. They take the forward
+tracers' bundled optics and null-collision grid as they are, and the air above the box
+stays lumped into its top cell. A camera above the box sees that cell's top as the top
+of the atmosphere. In the longwave a ray collects the emission of every cell it collides
+in, weighted by the share of the block's extinction that absorbs, and a ray looking up
+into the lumped cell sees the source that gets `lump_dn` out of it. In the shortwave the
+sun and the sky are seen by local estimates at every scattering event and reflection,
+with the transmittance to them by ratio tracking. One thread follows every ray of a
+pixel, so an image needs no atomics. `Solver::solve_lw_bw` and `solve_sw_bw` drive them
+over the spectrum, and `run_case.py` writes `lw_radiance` and `sw_radiance` with
+`camera = true`. The longwave image in a clear sky agrees with the plane-parallel
+radiance at the same angle to 0.1 percent when the air is isothermal. On a real sounding
+it sits half a percent above it: the tracers take a layer's own source throughout the
+layer, where the plane-parallel solver makes it linear in optical depth.
 
 **Next:** aerosol optics, then MicroHH integration.
 

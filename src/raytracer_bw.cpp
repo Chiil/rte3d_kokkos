@@ -74,9 +74,11 @@ namespace
             const Array_map_2d<const TF>& tau_cld,
             const Array_map_2d<const TF>& ssa_cld,
             const Array_map_2d<const TF>& lay_source,
+            const Array_map_1d<const TF>& sfc_source,
             const Array_map_1d<const TF>& lump_dn,
             const Array_map_1d<const TF>& lump_up,
             const Array_2d<TF>& source,
+            const Array_1d<TF>& source_sfc,
             const int c0,
             const int ncol)
     {
@@ -125,6 +127,7 @@ namespace
 
                 source(ktop, c0 + icol) = b_dn;
                 source(ktop + 1, c0 + icol) = b_up;
+                source_sfc(c0 + icol) = sfc_source(icol);
             });
     }
 
@@ -244,6 +247,7 @@ Raytracer_bw::Scratch Raytracer_bw::Scratch::make(const Grid& grid)
     s.k_null = Array_3d<TF>(Kokkos::view_alloc("rt_bw_k_null", no_init),
                             grid.kn_z, grid.kn_y, grid.kn_x);
     s.source = Array_2d<TF>(Kokkos::view_alloc("rt_bw_source", no_init), grid.nz + 1, ncol);
+    s.sfc_source = Array_1d<TF>(Kokkos::view_alloc("rt_bw_sfc_source", no_init), ncol);
 
     return s;
 }
@@ -259,6 +263,7 @@ void Raytracer_bw::bundle_lw(
         const Array_map_2d<const TF>& ssa_cld,
         const Array_map_2d<const TF>& asy_cld,
         const Array_map_2d<const TF>& lay_source,
+        const Array_map_1d<const TF>& sfc_source,
         const Array_map_1d<const TF>& lump_dn,
         const Array_map_1d<const TF>& lump_up,
         const Scratch& scratch,
@@ -277,7 +282,8 @@ void Raytracer_bw::bundle_lw(
                                  tau_cld, ssa_cld, asy_cld, scratch.optics, c0, ncol);
 
     bundle_source(grid, top_at_1, nlay, tau_gas, ssa_gas, tau_cld, ssa_cld,
-                  lay_source, lump_dn, lump_up, scratch.source, c0, ncol);
+                  lay_source, sfc_source, lump_dn, lump_up,
+                  scratch.source, scratch.sfc_source, c0, ncol);
 }
 
 
@@ -286,7 +292,6 @@ void Raytracer_bw::trace_bundled_lw(
         const Camera& camera,
         const int photons_per_pixel,
         const int igpt,
-        const Array_map_1d<const TF>& sfc_source,
         const Array_map_1d<const TF>& sfc_emis,
         const TF inc_dif,
         const Array_2d<TF>& radiance,
@@ -302,7 +307,7 @@ void Raytracer_bw::trace_bundled_lw(
     Rt_bw_kernels::Scene_lw scene;
     scene.g = make_geometry(grid, scratch);
     scene.source = Array_map_2d<const TF>(scratch.source.data(), grid.nz + 1, grid.ncol());
-    scene.sfc_source = sfc_source;
+    scene.sfc_source = Array_map_1d<const TF>(scratch.sfc_source.data(), grid.ncol());
     scene.sfc_emis = sfc_emis;
     scene.inc_dif = inc_dif;
 
@@ -342,9 +347,9 @@ void Raytracer_bw::trace_rays_lw(
     const int nlay = static_cast<int>(tau_gas.extent(0));
 
     bundle_lw(grid, top_at_1, nlay, tau_gas, ssa_gas, tau_cld, ssa_cld, asy_cld,
-              lay_source, lump_dn, lump_up, scratch);
+              lay_source, sfc_source, lump_dn, lump_up, scratch);
 
-    trace_bundled_lw(grid, camera, photons_per_pixel, igpt, sfc_source, sfc_emis,
+    trace_bundled_lw(grid, camera, photons_per_pixel, igpt, sfc_emis,
                      inc_dif, radiance, scratch, seed);
 }
 

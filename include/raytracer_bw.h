@@ -93,6 +93,7 @@ namespace Raytracer_bw
         // is what a ray travelling up sees, and row nz the upward one. Equal when
         // nothing was lumped or no split was given.
         Array_2d<TF> source;            // (nz+1, ncol)
+        Array_1d<TF> sfc_source;        // (ncol) [W/m2/sr]
 
         static Scratch make(const Grid& grid);
     };
@@ -136,8 +137,7 @@ namespace Raytracer_bw
 
     // The same in two steps, for a caller that builds the scene a block of columns at
     // a time: bundle_lw for every block, as Raytracer_lw::bundle takes it, then
-    // trace_bundled_lw for the g-point. sfc_source and sfc_emis are the whole box's
-    // there.
+    // trace_bundled_lw for the g-point. sfc_emis is the whole box's there.
     void bundle_lw(
             const Grid& grid,
             const bool top_at_1,
@@ -148,6 +148,7 @@ namespace Raytracer_bw
             const Array_map_2d<const TF>& ssa_cld,
             const Array_map_2d<const TF>& asy_cld,
             const Array_map_2d<const TF>& lay_source,
+            const Array_map_1d<const TF>& sfc_source,
             const Array_map_1d<const TF>& lump_dn,
             const Array_map_1d<const TF>& lump_up,
             const Scratch& scratch,
@@ -159,7 +160,6 @@ namespace Raytracer_bw
             const Camera& camera,
             const int photons_per_pixel,
             const int igpt,
-            const Array_map_1d<const TF>& sfc_source,  // (ncol)
             const Array_map_1d<const TF>& sfc_emis,    // (ncol)
             const TF inc_dif,
             const Array_2d<TF>& radiance,

@@ -65,6 +65,7 @@ compare against the reference in all three cases, so a reference before #437 fai
 | `zero_array_*` | `Kokkos::deep_copy` does the same |
 | Pade cloud optics | No shipped coefficient file has Pade coefficients; lookup tables only |
 | Aerosol optics | Not done yet |
+| Backward tracers: Mie phase tables, Cox-Munk rough surfaces, the cloud-property camera maps (`accumulate_clouds`) | Not done yet; clouds scatter as Henyey-Greenstein, as in the forward tracers |
 
 ## Additions
 
@@ -76,5 +77,10 @@ compare against the reference in all three cases, so a reference before #437 fai
 | Ray tracers take the box's face heights `z_lev`, which may be unequally spaced (after rte-rrtmgp-cpp #79); the opacity test for the fallback is on extinction | LES grids are stretched in the vertical; the walk is compiled for both spacings and takes the equal-spacing arithmetic where it applies |
 | SW ray tracer: a surface type per column, Lambertian, specular water (Fresnel, n = 1.34) or water with a Lambertian albedo below (after rte-rrtmgp-cpp #82); all Lambertian by default | Water mirrors the sun; a Lambertian surface draws no extra random number, so its traces are unchanged |
 | LW: the air above the box lumped into its top cell, which emits down and up at separate sources from a plane-parallel solve of that air | One source for air 75 K warmer at its bottom sent 12% too little into the box; rte-rrtmgp-cpp instead drops the air and feeds in a domain-mean flux, losing the outgoing longwave |
+| Backward (camera) ray tracers for SW and LW (after rte-rrtmgp-cpp's `raytracer_bw_*`): fisheye, rectangular and top-of-atmosphere cameras, and `Solver::solve_lw_bw` / `solve_sw_bw` over the spectrum | Radiance images of the same scene the forward tracers solve, from the same bundled optics and null-collision grid |
+| Backward tracers: the air above the box stays lumped into the top cell, rather than walked as a background profile; in the LW a ray looking up into that cell sees the source that gets `lump_dn` out of it, and one looking down the one that gets `lump_up` out | One treatment of the air above for all four tracers; the reference's profile is the domain's first column only |
+| Backward SW: the transmittance to the sun and the sky is ratio tracking over the null-collision grid, where the reference uses decomposition tracking with a minimum-extinction grid and scores 0 or 1 | Unbiased either way; less noise, and no second grid |
+| Backward SW: a camera ray that leaves the top before any scattering or reflection sees the diffuse sky | The reference scores nothing there, so the sky itself is black in its images when `inc_dif` is not zero |
+| Backward tracers: one thread per pixel, summing in a register | No atomics, so an image is the same bits on every run for a given seed |
 | Fast math in the ray-tracer files only | Monte Carlo noise is far above the cost of fast math; everything else stays IEEE |
 | Approximate division (`fast_div`) in the SW and LW solvers, GPU single precision only | 5-16% faster solves up to ~16k columns, neutral at 65536 where the sweeps are memory-bound; gas optics keeps exact division for its invariants |
