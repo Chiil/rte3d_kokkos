@@ -64,5 +64,21 @@ roll = 0.0
 fov = 50.0
 photons-per-pixel = 16
 
+# A sky camera instead: a fisheye on the ground in the middle of the domain, looking
+# straight up, after the sky-view preset of the reference's set_virtual_camera.py
+# --radiance, but over the whole hemisphere where that preset sets a field of view of
+# 80. Comment out the eight lines above from type to fov and uncomment these. The
+# image is not round: its columns are the zenith angle, from straight up out to fov/2
+# at the horizon, and its rows the azimuth all the way round, here half a degree by
+# one degree. Plot it in polar coordinates to see the sky as a picture.
+# type = "fisheye"
+# nx = 180
+# ny = 360
+# position = [1280.0, 1280.0, 1.0]
+# yaw = 0.0
+# pitch = -90.0
+# roll = 0.0
+# fov = 180.0
+
 # Wavelength intervals per band for camera-xyz. The reference takes three.
 n-sub = 3
