@@ -223,7 +223,7 @@ def take_image(band, solve, camera, kdist):
     return {key: out[key]}
 
 
-def write_output(path, atm, results, rt_results, nbnd, images=None):
+def write_output(path, atm, results, rt_results, nbnd, images=None, camera=None):
     """Write the fluxes back in the input's own layout.
 
     A field comes out of the solvers as (nlev, ncol), or (nbnd, nlev, ncol) by band;
@@ -259,7 +259,15 @@ def write_output(path, atm, results, rt_results, nbnd, images=None):
         dims = ('cam_y', 'cam_x') if image.ndim == 2 else ('xyz', 'cam_y', 'cam_x')
         variables[name] = (dims, image)
 
-    xr.Dataset(variables).to_netcdf(path)
+    # The camera that took them, for whatever draws them: a fisheye's pixels are
+    # zenith angle and azimuth, not a picture.
+    attrs = {}
+    if images and camera:
+        attrs = {f'camera_{key}': (np.asarray(value, dtype=np.float64)
+                                   if key == 'position' else value)
+                 for key, value in camera.items()}
+
+    xr.Dataset(variables, attrs=attrs).to_netcdf(path)
     print(f'wrote {path}')
 
 
@@ -292,7 +300,7 @@ def main():
     if not results and not rt_results and not images:
         raise SystemExit('Nothing to do: both the longwave and the shortwave are off.')
 
-    write_output(f'{args.case}_output.nc', atm, results, rt_results, nbnd, images)
+    write_output(f'{args.case}_output.nc', atm, results, rt_results, nbnd, images, camera)
 
     return 0
 

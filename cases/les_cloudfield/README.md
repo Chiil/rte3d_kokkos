@@ -81,9 +81,19 @@ cd /path/to/rte3d                                                        # the r
 export RTE3D_PYTHON_PATH=$PWD/build_gpu_sp/main_python
 python cases/fetch_data.py les_cloudfield                                # -> les_cloudfield_input.nc
 python cases/run_case.py cases/les_cloudfield/les_cloudfield_backward    # -> les_cloudfield_backward_output.nc
+python cases/les_cloudfield/plot_backward.py                             # optional, needs matplotlib
 ```
 
 The output holds `sw_radiance` and `lw_radiance`, radiance images in W/m2/sr, and
-`xyz`, the true colour as CIE X, Y and Z, on the camera's own `(cam_y, cam_x)` pixels.
+`xyz`, the true colour as CIE X, Y and Z, on the camera's own `(cam_y, cam_x)` pixels,
+with the camera's settings as attributes.
+
+`plot_backward.py` draws them side by side in `les_backward.png`: the longwave as a
+thermal camera would show it, as brightness temperature on the inferno scale, and the
+shortwave in true colour, tone-mapped so that sunlit cloud and clear sky both show. A
+rectangular camera's image is drawn as the picture it is; a fisheye's, whose columns
+are the zenith angle and rows the azimuth, is drawn in polar coordinates, the camera's
+axis at the centre. The settings carry both cameras, the sky-view fisheye commented
+out.
 To compare with the reference's backward run, give it this case's sun and turn off its
 `lu_albedo`, as the settings explain.

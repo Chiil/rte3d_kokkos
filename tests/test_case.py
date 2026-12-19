@@ -409,6 +409,11 @@ def test_run_case_takes_camera_images(rte3d, tmp_path, monkeypatch):
     assert out['xyz'].shape == (3, 5, 6)
     assert np.all(out['xyz'] > 0.0)
 
+    # The camera that took them goes with them, for the plot to know a fisheye.
+    assert out.attrs['camera_type'] == 'toa'
+    assert out.attrs['camera_nx'] == 6 and out.attrs['camera_ny'] == 5
+    assert out.attrs['camera_pitch'] == 90.0
+
     olr = float(out['lw_flux_up'][-1].mean())
     assert np.pi*float(out['lw_radiance'].mean()) == pytest.approx(olr, rel=0.3)
 
@@ -439,7 +444,41 @@ def test_the_les_backward_case_shares_the_flux_case(rte3d):
     assert bw_sw['camera'] and bw_sw['camera_xyz'] and bw_lw['camera']
     assert not (bw_sw['plane_parallel'] or bw_sw['raytracing']
                 or bw_lw['plane_parallel'] or bw_lw['raytracing'])
-    assert (camera['type'], camera['nx'], camera['ny']) == ('rectangular', 512, 512)
+
+    # The settings carry two cameras, one commented out: either may be the one on,
+    # and it has to be one rte3d can make.
+    from rte3d.case import make_camera
+    assert camera['type'] in ('rectangular', 'fisheye')
+    cam = make_camera(rte3d, camera)
+    assert (cam.nx, cam.ny) == (camera['nx'], camera['ny'])
+
+
+def test_the_backward_plots_convert_as_they_say():
+    """plot_backward.py's two conversions: a black body's whole-spectrum radiance back
+    to its temperature, and the D65 white point to a neutral grey, which the tone
+    curve leaves grey whatever its brightness."""
+    import os
+    import sys
+
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'cases',
+                                    'les_cloudfield'))
+    import plot_backward
+
+    t = np.array([[250.0, 290.0], [300.0, 320.0]])
+    radiance = plot_backward.SIGMA*t**4/np.pi
+    np.testing.assert_allclose(plot_backward.brightness_temperature(radiance), t,
+                               rtol=1e-12)
+
+    white = np.array([0.95047, 1.0, 1.08883])
+    xyz = white[:, None, None]*np.array([[0.5, 1.0, 4.0]])[None, :, :]
+    rgb = plot_backward.true_colour(xyz)
+    assert rgb.shape == (1, 3, 3)
+    np.testing.assert_allclose(rgb[..., 0], rgb[..., 1], atol=2e-3)
+    np.testing.assert_allclose(rgb[..., 2], rgb[..., 1], atol=2e-3)
+
+    # Brighter stays brighter, and nothing passes white.
+    assert np.all(np.diff(rgb[0, :, 1]) > 0.0)
+    assert rgb.max() <= 1.0
 
 
 @requires_data
