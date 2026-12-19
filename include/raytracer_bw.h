@@ -1,5 +1,8 @@
 #pragma once
 
+#include <array>
+#include <vector>
+
 #include "raytracer.h"
 #include "types.h"
 
@@ -215,6 +218,53 @@ namespace Raytracer_bw
             const Array_2d<TF>& radiance,
             const Scratch& scratch,
             const unsigned int seed = 0);
+
+    // True colour, after solve_gpu_xyz in rte-rrtmgp-cpp: the shortwave image weighted
+    // by the CIE 1931 colour-matching functions, in the fits of Wyman et al. (2013).
+    // RRTMGP's bands are broad, so each band that carries colour is split into
+    // equally wide wavelength intervals, each traced with its own Rayleigh
+    // cross-section and given its share of the band's sunlight by a 5778 K black body.
+    // Host-side, in double precision; wavelengths in nm.
+    namespace Xyz
+    {
+        // The three colour-matching functions at one wavelength.
+        std::array<double, 3> cie(const double wv);
+
+        // The black-body spectral radiance at 5778 K [W/m2/sr/m], at wv in metres.
+        double planck_sun(const double wv);
+
+        // planck_sun integrated over [wv1, wv2] nm [W/m2/sr].
+        double planck_sun_integral(const double wv1, const double wv2);
+
+        // The Rayleigh cross-section of air averaged over [wv1, wv2] nm [cm2]
+        // (Bodhaine et al. 1999, with the reference's factor 1.055 for the King factor).
+        double rayleigh_mean(const double wv1, const double wv2);
+
+        // The colour-matching functions times planck_sun, integrated over [wv1, wv2].
+        std::array<double, 3> irradiance(const double wv1, const double wv2);
+
+        // One wavelength interval to trace: of band ibnd, between wv1 and wv2 nm.
+        // planck_share is its part of the band's 5778 K emission, rayleigh its mean
+        // cross-section (0 with one interval per band: RRTMGP's own Rayleigh is kept),
+        // and xyz what its radiance adds to X, Y and Z.
+        struct Interval
+        {
+            int ibnd;
+            double wv1, wv2;
+            double planck_share;
+            double rayleigh;
+            std::array<double, 3> xyz;
+        };
+
+        // The intervals of the bands that carry at least min_share of the colour of
+        // the whole spectrum, n_sub to a band. band_lims_wavenum is (nbnd, 2) in cm-1.
+        // In the shipped files that is the three bands from 345 to 778 nm, which the
+        // reference picks by number.
+        std::vector<Interval> intervals(
+                const Array_2d_h<const TF>& band_lims_wavenum,
+                const int n_sub,
+                const double min_share = 1.e-3);
+    }
 
     void init_python_bindings(py::module_& m);
 }

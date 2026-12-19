@@ -26,7 +26,7 @@ from common import DATA, Timer  # noqa: E402
 import rte3d  # noqa: E402
 from rte3d.case import (gpoint_bands, make_camera, make_gas_concs,  # noqa: E402
                         read_case, solve_lw, solve_lw_bw, solve_lw_rt, solve_sw,
-                        solve_sw_bw, solve_sw_rt)
+                        solve_sw_bw, solve_sw_bw_xyz, solve_sw_rt)
 from rte3d.kdist import read_cloud_optics, read_kdist  # noqa: E402
 
 SWITCHES = dict(longwave=True, shortwave=True, cloud_optics=False,
@@ -35,7 +35,8 @@ SWITCHES = dict(longwave=True, shortwave=True, cloud_optics=False,
 # Which shortwave solver, or both. Named as in rte-rrtmgp-cpp's ini files, whose
 # [shortwave] section this is.
 SHORTWAVE = dict(plane_parallel=True, raytracing=False,
-                 photons_per_pixel=256, independent_column=False, camera=False)
+                 photons_per_pixel=256, independent_column=False, camera=False,
+                 camera_xyz=False)
 
 # The same for the longwave. scattering follows lw-scattering in those ini files:
 # without it clouds absorb and emit but do not deflect a photon.
@@ -46,7 +47,7 @@ LONGWAVE = dict(plane_parallel=True, raytracing=False,
 # The camera the backward tracer takes its images with, when either band asks for one
 # with camera = true. See rte3d.Camera for what each key means.
 CAMERA = dict(type='toa', nx=64, ny=64, position=[0.0, 0.0, 0.0],
-              yaw=0.0, pitch=90.0, roll=0.0, fov=0.0, photons_per_pixel=64)
+              yaw=0.0, pitch=90.0, roll=0.0, fov=0.0, photons_per_pixel=64, n_sub=3)
 
 FILES = dict(gas_lw='rrtmgp-gas-lw-g256.nc', gas_sw='rrtmgp-gas-sw-g224.nc',
              cloud_lw='rrtmgp-clouds-lw-bnd.nc', cloud_sw='rrtmgp-clouds-sw-bnd.nc',
@@ -188,6 +189,12 @@ def run_band(band, atm, switches, files, shortwave, longwave, camera,
                 rte3d, kdist, gas_concs, atm, gpt_band, cam, cloud_optics,
                 switches['delta_cloud'], camera['photons_per_pixel']), camera, kdist))
 
+        if shortwave['camera_xyz']:
+            images.update(take_image('xyz', lambda cam: solve_sw_bw_xyz(
+                rte3d, kdist, gas_concs, atm, gpt_band, cam, f['band_lims_wavenum'],
+                cloud_optics, switches['delta_cloud'], camera['photons_per_pixel'],
+                camera['n_sub']), camera, kdist))
+
     return kdist.nbnd
 
 
@@ -202,7 +209,8 @@ def take_image(band, solve, camera, kdist):
     out = timer.run(lambda: solve(cam), repeats=1, warmup=0)
     print(timer.report())
 
-    return {f'{band}_radiance': out[f'{band}_radiance']}
+    key = 'xyz' if band == 'xyz' else f'{band}_radiance'
+    return {key: out[key]}
 
 
 def write_output(path, atm, results, rt_results, nbnd, images=None):
@@ -238,7 +246,8 @@ def write_output(path, atm, results, rt_results, nbnd, images=None):
 
     # The camera images are the camera's own pixels, not the grid's columns.
     for name, image in (images or {}).items():
-        variables[name] = (('cam_y', 'cam_x'), image)
+        dims = ('cam_y', 'cam_x') if image.ndim == 2 else ('xyz', 'cam_y', 'cam_x')
+        variables[name] = (dims, image)
 
     xr.Dataset(variables).to_netcdf(path)
     print(f'wrote {path}')
@@ -253,7 +262,8 @@ def main():
     switches, files, shortwave, longwave, camera = read_settings(f'{args.case}.toml')
 
     if switches['shortwave'] and not (shortwave['plane_parallel']
-                                      or shortwave['raytracing'] or shortwave['camera']):
+                                      or shortwave['raytracing'] or shortwave['camera']
+                                      or shortwave['camera_xyz']):
         raise SystemExit('The shortwave is on but neither solver is.')
     if switches['longwave'] and not (longwave['plane_parallel']
                                      or longwave['raytracing'] or longwave['camera']):

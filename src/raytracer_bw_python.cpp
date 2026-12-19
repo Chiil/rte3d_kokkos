@@ -242,4 +242,52 @@ void Raytracer_bw::init_python_bindings(py::module_& m)
         "with ncol = nx*ny, layers from nz-1 upward lumped into the top cell; inc_dir "
         "is the direct irradiance on a horizontal plane, already times mu0. Returns "
         "the radiance image, (camera.ny, camera.nx), in W/m2/sr.");
+
+    py::module_ xyz = m.def_submodule(
+            "xyz", "The spectral helpers of the true-colour backward tracer (Raytracer_bw::Xyz).");
+
+    xyz.def("cie", [](const double wv) { return Raytracer_bw::Xyz::cie(wv); },
+            py::arg("wavelength"),
+            "The CIE 1931 colour-matching functions x, y, z at a wavelength in nm, in the "
+            "fits of Wyman et al. (2013).");
+
+    xyz.def("planck_sun", &Raytracer_bw::Xyz::planck_sun, py::arg("wavelength"),
+            "The 5778 K black-body spectral radiance [W/m2/sr/m] at a wavelength in m.");
+
+    xyz.def("planck_sun_integral", &Raytracer_bw::Xyz::planck_sun_integral,
+            py::arg("wv1"), py::arg("wv2"),
+            "planck_sun integrated from wv1 to wv2 nm [W/m2/sr].");
+
+    xyz.def("rayleigh_mean", &Raytracer_bw::Xyz::rayleigh_mean,
+            py::arg("wv1"), py::arg("wv2"),
+            "The mean Rayleigh cross-section of air from wv1 to wv2 nm [cm2], after "
+            "Bodhaine et al. (1999).");
+
+    xyz.def("irradiance", &Raytracer_bw::Xyz::irradiance,
+            py::arg("wv1"), py::arg("wv2"),
+            "x, y and z times planck_sun, integrated from wv1 to wv2 nm.");
+
+    xyz.def("intervals",
+        [](const Numpy::In<TF>& band_lims_wavenum, const int n_sub, const double min_share)
+        {
+            Runtime::get();
+            const auto lims = Numpy::to_host_2d<TF>(band_lims_wavenum, "band_lims_wavenum");
+
+            py::list out;
+            for (const auto& iv : Raytracer_bw::Xyz::intervals(lims, n_sub, min_share))
+            {
+                py::dict d;
+                d["band"] = iv.ibnd;
+                d["wv1"] = iv.wv1;
+                d["wv2"] = iv.wv2;
+                d["planck_share"] = iv.planck_share;
+                d["rayleigh"] = iv.rayleigh;
+                d["xyz"] = iv.xyz;
+                out.append(d);
+            }
+            return out;
+        },
+        py::arg("band_lims_wavenum"), py::arg("n_sub") = 3, py::arg("min_share") = 1.e-3,
+        "The wavelength intervals the true-colour tracer traces, as dicts with band, "
+        "wv1, wv2 (nm), planck_share, rayleigh (cm2) and xyz.");
 }

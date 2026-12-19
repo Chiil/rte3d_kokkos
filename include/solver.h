@@ -373,5 +373,32 @@ namespace Solver
             const unsigned int seed = 0,
             const int n_col_block = 0);
 
+    // True colour from the backward tracer, after solve_gpu_xyz in rte-rrtmgp-cpp:
+    // X, Y and Z images of the box, (3, camera.ny, camera.nx), overwritten. Only the
+    // bands that carry colour are traced, each split into n_sub wavelength intervals
+    // with their own Rayleigh scattering; see Raytracer_bw::Xyz. The inputs are those
+    // of solve_sw_bw, and band_lims_wavenum (nbnd, 2) in cm-1 is the band limits of
+    // the k-distribution's file. With n_sub 1 a band is traced once, with RRTMGP's
+    // Rayleigh scattering.
+    void solve_sw_bw_xyz(
+            const Kdist_gas& k,
+            const Gas_concs& gas_concs,
+            const Atmosphere& atm,
+            const bool top_at_1,
+            const Raytracer::Grid& grid,
+            const Raytracer_bw::Camera& camera,
+            const int photons_per_pixel,
+            const TF mu0,
+            const TF azi,
+            const Array_1d_h<const TF>& toa_src,             // (ngpt), on the host
+            const Array_2d_h<const TF>& band_lims_wavenum,   // (nbnd, 2), on the host
+            const Array_2d<const TF>& sfc_alb_dir,           // (ngpt|1, ncol|1)
+            const Array_1d<const int>& sfc_type,             // (ncol)
+            const Cloud_input& clouds,
+            const Array_3d<TF>& xyz,                         // (3, camera.ny, camera.nx)
+            const int n_sub = 3,
+            const unsigned int seed = 0,
+            const int n_col_block = 0);
+
     void init_python_bindings(py::module_& m);
 }

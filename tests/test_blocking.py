@@ -246,3 +246,28 @@ def test_solve_lw_bw(rte3d, case, scattering, lumped):
     ref = solve(0)
     for n in BLOCKS:
         assert_same(ref, solve(n))
+
+
+def test_solve_sw_bw_xyz(rte3d, case):
+    atm, bands = case
+    b = bands['sw']
+
+    from rte3d.kdist import read_kdist
+    import run_case
+    lims = read_kdist(run_case.coefficients('gas_sw', dict(run_case.FILES)))['band_lims_wavenum']
+
+    solar = np.array(b['kdist'].solar_source, dtype=np.float64)
+    camera = rte3d.Camera('fisheye', 4, 4, position=(50., 80., 200.), pitch=-90., fov=160.)
+
+    def solve(n_col_block):
+        return rte3d.solve_sw_bw_xyz(
+            b['kdist'], b['gas_concs'], atm['top_at_1'],
+            atm['play'], atm['plev'], atm['tlay'],
+            mu0=0.6, azi=0.3, sfc_alb_dir=np.full((1, atm['ncol']), 0.07),
+            toa_src=solar, band_lims_wavenum=lims, camera=camera,
+            photons_per_pixel=4, seed=5, n_sub=2,
+            n_col_block=n_col_block, **lumped_grid(atm), **clouds(b, atm))
+
+    ref = solve(0)
+    for n in BLOCKS:
+        assert_same(ref, solve(n))

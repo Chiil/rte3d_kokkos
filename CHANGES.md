@@ -66,6 +66,7 @@ compare against the reference in all three cases, so a reference before #437 fai
 | Pade cloud optics | No shipped coefficient file has Pade coefficients; lookup tables only |
 | Aerosol optics | Not done yet |
 | Backward tracers: Mie phase tables, Cox-Munk rough surfaces, the cloud-property camera maps (`accumulate_clouds`) | Not done yet; clouds scatter as Henyey-Greenstein, as in the forward tracers |
+| True colour: the spectral land-use albedo (`spectral_albedo`) | The case gives an albedo per band, which every interval of the band takes |
 
 ## Additions
 
@@ -82,5 +83,8 @@ compare against the reference in all three cases, so a reference before #437 fai
 | Backward SW: the transmittance to the sun and the sky is ratio tracking over the null-collision grid, where the reference uses decomposition tracking with a minimum-extinction grid and scores 0 or 1 | Unbiased either way; less noise, and no second grid |
 | Backward SW: a camera ray that leaves the top before any scattering or reflection sees the diffuse sky | The reference scores nothing there, so the sky itself is black in its images when `inc_dif` is not zero |
 | Backward tracers: one thread per pixel, summing in a register | No atomics, so an image is the same bits on every run for a given seed |
+| True colour from the backward SW tracer (after `solve_gpu_xyz`): `Solver::solve_sw_bw_xyz` into X, Y and Z, each band split into `n_sub` intervals with a Bodhaine (1999) Rayleigh cross-section and a 5778 K share of its sunlight | Images to look at, comparable with the reference's |
+| True colour: the bands traced are those carrying at least 0.1% of the colour, from the file's wavenumber limits; the reference names bands 10-12 | The same three bands for the shipped files, without depending on their numbering |
+| True colour: midpoint sums for the spectral integrals, where the reference takes left sums for Planck and Rayleigh | Second-order accurate; differs from the reference's factors by well under 0.1% |
 | Fast math in the ray-tracer files only | Monte Carlo noise is far above the cost of fast math; everything else stays IEEE |
 | Approximate division (`fast_div`) in the SW and LW solvers, GPU single precision only | 5-16% faster solves up to ~16k columns, neutral at 65536 where the sweeps are memory-bound; gas optics keeps exact division for its invariants |

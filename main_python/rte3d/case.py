@@ -408,6 +408,30 @@ def solve_sw_bw(rte3d, kdist, gas_concs, atm, gpt_band, camera, cloud_optics=Non
         col_dry=atm.get('col_dry'), **atm['grid'], **cloud_args(cloud_optics, atm))
 
 
+def solve_sw_bw_xyz(rte3d, kdist, gas_concs, atm, gpt_band, camera, band_lims_wavenum,
+                    cloud_optics=None, delta_cloud=True, photons_per_pixel=64, n_sub=3):
+    """True colour of the case from camera: X, Y and Z images by the backward tracer.
+
+    The scene is solve_sw_bw's. band_lims_wavenum is the k-distribution file's, as
+    read_kdist gives it. Returns xyz, (3, camera.ny, camera.nx).
+    """
+    require_grid(atm)
+
+    solar = np.array(kdist.solar_source, dtype=np.float64)
+    toa_src = solar*scaling(kdist, atm)[0]
+
+    return rte3d.solve_sw_bw_xyz(
+        kdist, gas_concs, atm['top_at_1'],
+        atm['play'], atm['plev'], atm['tlay'],
+        mu0=float(atm['mu0'][0]),
+        azi=float(atm['azi'][0]) if 'azi' in atm else 0.0,
+        sfc_alb_dir=expand_bands(atm['sfc_alb_dir'], gpt_band),
+        sfc_type=atm.get('sfc_type'),
+        toa_src=toa_src, band_lims_wavenum=band_lims_wavenum, camera=camera,
+        photons_per_pixel=photons_per_pixel, delta_cloud=delta_cloud, n_sub=n_sub,
+        col_dry=atm.get('col_dry'), **atm['grid'], **cloud_args(cloud_optics, atm))
+
+
 def scaling(kdist, atm):
     """Per-column factor on the k-distribution's own solar source.
 

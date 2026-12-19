@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <cmath>
 #include <stdexcept>
 #include <string>
@@ -435,4 +436,160 @@ void Raytracer_bw::trace_rays_sw(
 
     trace_bundled_sw(grid, camera, photons_per_pixel, igpt, sfc_alb, sfc_type,
                      mu0, azi, inc_dir, inc_dif, radiance, scratch, seed);
+}
+
+
+
+// The colour-matching fits of Wyman, Sloan and Shirley (2013), JCGT 2(2), as the
+// reference has them: piecewise Gaussians with a different width either side.
+std::array<double, 3> Raytracer_bw::Xyz::cie(const double wv)
+{
+    const auto g = [wv](const double mu, const double s_lo, const double s_hi)
+    {
+        const double t = (wv - mu)*(wv < mu ? s_lo : s_hi);
+        return std::exp(-0.5*t*t);
+    };
+
+    return {
+            0.362*g(442.0, 0.0624, 0.0374) + 1.056*g(599.8, 0.0264, 0.0323)
+                    - 0.065*g(501.1, 0.0490, 0.0382),
+            0.821*g(568.8, 0.0213, 0.0247) + 0.286*g(530.9, 0.0613, 0.0322),
+            1.217*g(437.0, 0.0845, 0.0278) + 0.681*g(459.0, 0.0385, 0.0725)};
+}
+
+
+double Raytracer_bw::Xyz::planck_sun(const double wv)
+{
+    constexpr double h = 6.62607015e-34;
+    constexpr double c = 299792458.;
+    constexpr double k_b = 1.380649e-23;
+    constexpr double t_sun = 5778.;
+
+    return 2.*h*c*c/std::pow(wv, 5)/std::expm1(h*c/(wv*k_b*t_sun));
+}
+
+
+// The integrals are midpoint sums: a hundred intervals for the smooth Planck and
+// Rayleigh curves, as the reference takes, and steps of 0.1 nm under the narrower
+// colour-matching functions.
+double Raytracer_bw::Xyz::planck_sun_integral(const double wv1, const double wv2)
+{
+    constexpr int n = 100;
+    const double dwv = (wv2 - wv1)/n;
+
+    double sum = 0.;
+    for (int i=0; i<n; ++i)
+        sum += planck_sun((wv1 + (i + 0.5)*dwv)*1.e-9);
+
+    return sum*dwv*1.e-9;
+}
+
+
+double Raytracer_bw::Xyz::rayleigh_mean(const double wv1, const double wv2)
+{
+    constexpr int n = 100;
+    constexpr double n_s = 2.546899e19;   // molecules per cm3 at 288.15 K and 1013.25 hPa
+    constexpr double king = 1.055;
+    const double pi = 3.14159265358979323846;
+    const double dwv = (wv2 - wv1)/n;
+
+    double sum = 0.;
+    for (int i=0; i<n; ++i)
+    {
+        const double wv = wv1 + (i + 0.5)*dwv;
+        const double inv_um2 = 1./((wv*1.e-3)*(wv*1.e-3));
+        const double n_r = 1. + 1.e-8*(8060.77 + 2481070./(132.274 - inv_um2)
+                                       + 17456.3/(39.32957 - inv_um2));
+        const double n2 = n_r*n_r;
+        const double wv_cm = wv*1.e-7;
+
+        sum += 24.*pi*pi*pi*(n2 - 1.)*(n2 - 1.)
+               /(wv_cm*wv_cm*wv_cm*wv_cm*n_s*n_s*(n2 + 2.)*(n2 + 2.))*king;
+    }
+
+    return sum/n;
+}
+
+
+std::array<double, 3> Raytracer_bw::Xyz::irradiance(const double wv1, const double wv2)
+{
+    constexpr double dwv_max = 0.1;
+    const int n = std::max(1, static_cast<int>(std::ceil((wv2 - wv1)/dwv_max)));
+    const double dwv = (wv2 - wv1)/n;
+
+    std::array<double, 3> sum = {0., 0., 0.};
+    for (int i=0; i<n; ++i)
+    {
+        const double wv = wv1 + (i + 0.5)*dwv;
+        const auto xyz = cie(wv);
+        const double b = planck_sun(wv*1.e-9);
+        for (int j=0; j<3; ++j)
+            sum[j] += xyz[j]*b;
+    }
+
+    for (int j=0; j<3; ++j)
+        sum[j] *= dwv*1.e-9;
+
+    return sum;
+}
+
+
+std::vector<Raytracer_bw::Xyz::Interval> Raytracer_bw::Xyz::intervals(
+        const Array_2d_h<const TF>& band_lims_wavenum,
+        const int n_sub,
+        const double min_share)
+{
+    if (n_sub < 1)
+        throw std::invalid_argument("n_sub must be at least 1");
+    if (band_lims_wavenum.extent(1) != 2)
+        throw std::invalid_argument("band_lims_wavenum must be (nbnd, 2)");
+
+    const int nbnd = static_cast<int>(band_lims_wavenum.extent(0));
+
+    const auto band_wv = [&](const int ibnd)
+    {
+        const double a = 1.e7/band_lims_wavenum(ibnd, 0);
+        const double b = 1.e7/band_lims_wavenum(ibnd, 1);
+        return std::array<double, 2>{std::min(a, b), std::max(a, b)};
+    };
+
+    const auto colour = [](const double wv1, const double wv2)
+    {
+        const auto xyz = irradiance(wv1, wv2);
+        return xyz[0] + xyz[1] + xyz[2];
+    };
+
+    std::vector<double> band_colour(nbnd);
+    double total = 0.;
+    for (int ibnd=0; ibnd<nbnd; ++ibnd)
+    {
+        const auto wv = band_wv(ibnd);
+        band_colour[ibnd] = colour(wv[0], wv[1]);
+        total += band_colour[ibnd];
+    }
+
+    std::vector<Interval> out;
+    for (int ibnd=0; ibnd<nbnd; ++ibnd)
+    {
+        if (band_colour[ibnd] < min_share*total)
+            continue;
+
+        const auto wv = band_wv(ibnd);
+        const double dwv = (wv[1] - wv[0])/n_sub;
+        const double planck_band = planck_sun_integral(wv[0], wv[1]);
+
+        for (int isub=0; isub<n_sub; ++isub)
+        {
+            const double wv1 = wv[0] + isub*dwv;
+            const double wv2 = wv[0] + (isub + 1)*dwv;
+
+            out.push_back({
+                    ibnd, wv1, wv2,
+                    planck_sun_integral(wv1, wv2)/planck_band,
+                    n_sub == 1 ? 0. : rayleigh_mean(wv1, wv2),
+                    irradiance(wv1, wv2)});
+        }
+    }
+
+    return out;
 }

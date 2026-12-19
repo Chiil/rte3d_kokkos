@@ -117,6 +117,17 @@ radiance at the same angle to 0.1 percent when the air is isothermal. On a real 
 it sits half a percent above it: the tracers take a layer's own source throughout the
 layer, where the plane-parallel solver makes it linear in optical depth.
 
+`Solver::solve_sw_bw_xyz` adds true colour, after `solve_gpu_xyz` in rte-rrtmgp-cpp. It
+traces only the bands that carry colour, which for the shipped files are 345 to 778 nm,
+and splits each into `n_sub` equal wavelength intervals. Each interval keeps RRTMGP's gas
+absorption but takes a Bodhaine (1999) Rayleigh cross-section times the column of air
+molecules, and gets the share of the band's sunlight that a 5778 K black body gives it.
+Its image is then added into X, Y and Z, weighted by the CIE fits of Wyman et al. (2013)
+integrated against that black body. The spectral helpers are host code in
+`Raytracer_bw::Xyz`, bound to Python as `rte3d.xyz`. Under air with almost no molecules,
+the solve reproduces a Lambertian floor's colour exactly. The intervals' Rayleigh depth
+agrees with RRTMGP's within 5 percent in every band.
+
 **Next:** aerosol optics, then MicroHH integration.
 
 ## Validation

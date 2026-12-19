@@ -564,6 +564,100 @@ void Solver::init_python_bindings(py::module_& m)
         "sw_radiance, (camera.ny, camera.nx), and solve_time.");
 
 
+    m.def("solve_sw_bw_xyz",
+        [](const Kdist_gas& k, const Gas_concs& gas_concs, const bool top_at_1,
+           const Numpy::In<TF>& play, const Numpy::In<TF>& plev, const Numpy::In<TF>& tlay,
+           const TF mu0, const TF azi,
+           const Numpy::In<TF>& sfc_alb_dir, const Numpy::In<TF>& toa_src,
+           const Numpy::In<TF>& band_lims_wavenum,
+           const int nx, const int ny, const int nz,
+           const TF dx, const TF dy, const Numpy::In<TF>& z_lev,
+           const Raytracer_bw::Camera& camera,
+           const int photons_per_pixel,
+           const Cloud_optics* cloud_optics,
+           const std::optional<Numpy::In<TF>>& clwp, const std::optional<Numpy::In<TF>>& ciwp,
+           const std::optional<Numpy::In<TF>>& reliq, const std::optional<Numpy::In<TF>>& dgice,
+           const bool delta_cloud,
+           const std::optional<Numpy::In<TF>>& col_dry,
+           const int kn_x, const int kn_y, const int kn_z,
+           const unsigned int seed,
+           const std::optional<Numpy::In<int>>& sfc_type,
+           const int n_col_block,
+           const int n_sub) -> py::dict
+        {
+            Runtime::get();
+
+            Solver::Atmosphere atm;
+            atm.play = Numpy::to_device_2d<TF>(play, "play");
+            atm.plev = Numpy::to_device_2d<TF>(plev, "plev");
+            atm.tlay = Numpy::to_device_2d<TF>(tlay, "tlay");
+            atm.col_dry = optional_2d(col_dry, "col_dry");
+
+            const Raytracer::Grid grid = Raytracer::Grid::make(
+                    nx, ny, nz, dx, dy, Numpy::to_vector<TF>(z_lev, "z_lev"),
+                    kn_x, kn_y, kn_z);
+
+            const int nlay = static_cast<int>(atm.play.extent(0));
+            const int ncol = static_cast<int>(atm.play.extent(1));
+
+            if (ncol != grid.ncol())
+                throw std::invalid_argument("The atmosphere has " + std::to_string(ncol)
+                        + " columns where the grid has " + std::to_string(grid.ncol()));
+            if (nz > nlay)
+                throw std::invalid_argument("The ray-tracing grid is deeper than the atmosphere");
+
+            const Solver::Cloud_input clouds = upload_clouds(
+                    cloud_optics, clwp, ciwp, reliq, dgice, true, delta_cloud);
+
+            const auto toa_src_h = Numpy::to_host_1d<TF>(toa_src, "toa_src");
+            const auto sfc_alb_dir_d = Numpy::to_device_2d<TF>(sfc_alb_dir, "sfc_alb_dir");
+            const auto sfc_type_d = Raytracer::sfc_type_from_numpy(sfc_type, ncol);
+
+            const auto band_lims_h = Numpy::to_host_2d<TF>(band_lims_wavenum, "band_lims_wavenum");
+
+            Array_3d<TF> xyz("xyz", 3, camera.ny, camera.nx);
+
+            const double solve_time = timed([&]
+            {
+                Solver::solve_sw_bw_xyz(
+                        k, gas_concs, atm, top_at_1, grid, camera, photons_per_pixel,
+                        mu0, azi, toa_src_h, band_lims_h, sfc_alb_dir_d, sfc_type_d,
+                        clouds, xyz, n_sub, seed, n_col_block);
+            });
+
+            py::dict out;
+            out["xyz"] = Numpy::from_device(xyz);
+            out["solve_time"] = solve_time;
+
+            return out;
+        },
+        py::arg("kdist"), py::arg("gas_concs"), py::arg("top_at_1"),
+        py::arg("play"), py::arg("plev"), py::arg("tlay"),
+        py::arg("mu0"), py::arg("azi"),
+        py::arg("sfc_alb_dir"), py::arg("toa_src"),
+        py::arg("band_lims_wavenum"),
+        py::arg("nx"), py::arg("ny"), py::arg("nz"),
+        py::arg("dx"), py::arg("dy"), py::arg("z_lev"),
+        py::arg("camera"),
+        py::arg("photons_per_pixel") = 256,
+        py::arg("cloud_optics") = py::none(),
+        py::arg("clwp") = py::none(), py::arg("ciwp") = py::none(),
+        py::arg("reliq") = py::none(), py::arg("dgice") = py::none(),
+        py::arg("delta_cloud") = true,
+        py::arg("col_dry") = py::none(),
+        py::arg("kn_x") = 0, py::arg("kn_y") = 0, py::arg("kn_z") = 0,
+        py::arg("seed") = 0,
+        py::arg("sfc_type") = py::none(),
+        py::arg("n_col_block") = 0,
+        py::arg("n_sub") = 3,
+        "True colour from the backward ray tracer: X, Y and Z images of the box from "
+        "camera, after solve_gpu_xyz in rte-rrtmgp-cpp. Only the bands that carry "
+        "colour are traced, each in n_sub wavelength intervals with their own Rayleigh "
+        "scattering. The inputs are those of solve_sw_bw, with band_lims_wavenum "
+        "(nbnd, 2) in cm-1 from the k-distribution file. Returns a dict with xyz, "
+        "(3, camera.ny, camera.nx), and solve_time.");
+
+
     m.def("solve_lw_bw",
         [](const Kdist_gas& k, const Gas_concs& gas_concs, const bool top_at_1,
            const Numpy::In<TF>& play, const Numpy::In<TF>& plev,

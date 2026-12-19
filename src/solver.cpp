@@ -1434,3 +1434,174 @@ void Solver::solve_lw_bw(
                 radiance, scratch, seed);
     }
 }
+
+
+namespace
+{
+    // One g-point's gas optics with its Rayleigh scattering replaced by a mean
+    // cross-section over a narrower interval, times the column of air molecules, dry
+    // and water vapour, as bundles_optical_props_xyz in rte-rrtmgp-cpp: the absorption
+    // stays RRTMGP's. Into tau and ssa, from the state's.
+    void override_rayleigh(
+            const Kdist_gas& k, const Solver::Solve_state& state, const TF rayleigh,
+            const Array_2d<TF>& tau, const Array_2d<TF>& ssa)
+    {
+        const auto tau_in = state.tau;
+        const auto ssa_in = state.ssa;
+        const auto col_gas = state.col_gas;
+        const int idx_h2o = k.idx_h2o;
+
+        parallel_for_2d("override_rayleigh", {0, 0},
+                {static_cast<int64_t>(tau.extent(0)), static_cast<int64_t>(tau.extent(1))},
+                KOKKOS_LAMBDA(const int ilay, const int icol)
+                {
+                    const TF tau_abs = tau_in(ilay, icol)*(TF(1.) - ssa_in(ilay, icol));
+                    const TF tau_ray = rayleigh
+                            *(col_gas(0, ilay, icol) + col_gas(idx_h2o, ilay, icol));
+                    const TF tau_tot = tau_abs + tau_ray;
+
+                    tau(ilay, icol) = tau_tot;
+                    ssa(ilay, icol) = tau_tot > TF(0.) ? tau_ray/tau_tot : TF(0.);
+                });
+    }
+}
+
+
+void Solver::solve_sw_bw_xyz(
+        const Kdist_gas& k,
+        const Gas_concs& gas_concs,
+        const Atmosphere& atm,
+        const bool top_at_1,
+        const Raytracer::Grid& grid,
+        const Raytracer_bw::Camera& camera,
+        const int photons_per_pixel,
+        const TF mu0,
+        const TF azi,
+        const Array_1d_h<const TF>& toa_src,
+        const Array_2d_h<const TF>& band_lims_wavenum,
+        const Array_2d<const TF>& sfc_alb_dir,
+        const Array_1d<const int>& sfc_type,
+        const Cloud_input& clouds,
+        const Array_3d<TF>& xyz,
+        const int n_sub,
+        const unsigned int seed,
+        const int n_col_block)
+{
+    const int ngpt = static_cast<int>(k.kmajor.extent(0));
+    const int nlay = static_cast<int>(atm.play.extent(0));
+    const int ncol = static_cast<int>(atm.play.extent(1));
+    const int nbnd = static_cast<int>(band_lims_wavenum.extent(0));
+
+    if (xyz.extent(0) != 3 || int(xyz.extent(1)) != camera.ny || int(xyz.extent(2)) != camera.nx)
+        throw std::invalid_argument("xyz must be (3, camera.ny, camera.nx)");
+    if (nbnd != int(k.band_lims_gpt.extent(0)))
+        throw std::invalid_argument("band_lims_wavenum must have a row for every band");
+
+    // The wavelength intervals to trace, by band.
+    std::vector<std::vector<Raytracer_bw::Xyz::Interval>> band_intervals(nbnd);
+    for (const auto& iv : Raytracer_bw::Xyz::intervals(band_lims_wavenum, n_sub))
+        band_intervals[iv.ibnd].push_back(iv);
+
+    // Each band's solar source, unscaled, as the reference divides by: its g-points
+    // then sum to the band's share of a 5778 K sun however the case scales it.
+    const auto solar = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), k.solar_source);
+    std::vector<double> band_source(nbnd, 0.);
+    for (int igpt=0; igpt<ngpt; ++igpt)
+        band_source[k.gpt_band_h(igpt)] += solar(igpt);
+
+    const Blocks blocks(ncol, n_col_block);
+    const int nblk = blocks.nblk;
+
+    Solve_state state = allocate_state(
+            k, nlay, nblk, false, false, Array_1d<const TF>(), false, false,
+            atm.col_dry.size() == 0);
+    state.col_gas = Gas_optics::make_col_gas(gas_concs, k.gas_names, nlay, ncol);
+    const auto scratch = Raytracer_bw::Scratch::make(grid);
+
+    const bool own_rayleigh = n_sub > 1;
+    Array_2d<TF> tau_x, ssa_x;
+    if (own_rayleigh)
+    {
+        tau_x = Array_2d<TF>(Kokkos::view_alloc("tau_xyz", no_init), nlay, nblk);
+        ssa_x = Array_2d<TF>(Kokkos::view_alloc("ssa_xyz", no_init), nlay, nblk);
+    }
+
+    Block_atmosphere atm_blocks(atm, blocks);
+    Block_clouds cloud_blocks(clouds, nlay, blocks);
+
+    if (blocks.single())
+        fill_state(k, atm, 0, state);
+
+    Kokkos::deep_copy(xyz, TF(0.));
+    Array_2d<TF> radiance("sw_radiance_interval", camera.ny, camera.nx);
+
+    Cloud_band cloud;
+    int cloud_ibnd = -1;
+
+    Gpt_bc sfc_alb_dir_gpt(sfc_alb_dir, ngpt, ncol, "sfc_alb_dir");
+
+    for (int igpt=0; igpt<ngpt; ++igpt)
+    {
+        const int ibnd = k.gpt_band_h(igpt);
+        const auto& ivs = band_intervals[ibnd];
+
+        for (int isub=0; isub<int(ivs.size()); ++isub)
+        {
+            const auto& iv = ivs[isub];
+
+            for (int b=0; b<blocks.nblock; ++b)
+            {
+                const Atmosphere atm_b = atm_blocks(blocks, b);
+                const Cloud_input& clouds_b = cloud_blocks(blocks, b);
+
+                // One block keeps its gas optics from one interval to the next.
+                if (!blocks.single())
+                {
+                    fill_state(k, atm_b, blocks.c0(b), state);
+                    cloud_ibnd = -1;
+                }
+
+                if (!blocks.single() || isub == 0)
+                    gas_optics_sw_gpt(k, state, atm_b, igpt, false);
+
+                enter_band(clouds_b, ibnd, cloud_ibnd, cloud);
+
+                if (own_rayleigh)
+                    override_rayleigh(k, state, TF(iv.rayleigh), tau_x, ssa_x);
+
+                const Array_2d<TF>& tau = own_rayleigh ? tau_x : state.tau;
+                const Array_2d<TF>& ssa = own_rayleigh ? ssa_x : state.ssa;
+
+                Raytracer::bundle_optics(
+                        grid, top_at_1, nlay, tau, ssa, cloud.tau, cloud.ssa, cloud.g,
+                        scratch.optics, blocks.c0(b), blocks.nvalid(b));
+                Raytracer::bundle_optics_tod(
+                        grid, top_at_1, nlay, tau, ssa, cloud.tau, cloud.ssa, cloud.g,
+                        scratch.optics, blocks.c0(b), blocks.nvalid(b));
+            }
+
+            // The g-point's sunlight, cut to the interval's share of the band's.
+            const TF toa_factor = TF(iv.planck_share/band_source[ibnd]);
+
+            Kokkos::deep_copy(radiance, TF(0.));
+            Raytracer_bw::trace_bundled_sw(
+                    grid, camera, photons_per_pixel, igpt,
+                    sfc_alb_dir_gpt(igpt),
+                    Array_map_1d<const int>(sfc_type.data(), sfc_type.extent(0)),
+                    mu0, azi, toa_src(igpt)*mu0*toa_factor, TF(0.),
+                    radiance, scratch, seed*unsigned(n_sub) + unsigned(isub));
+
+            const TF fx = TF(iv.xyz[0]);
+            const TF fy = TF(iv.xyz[1]);
+            const TF fz = TF(iv.xyz[2]);
+            parallel_for_2d("add_xyz", {0, 0}, {camera.ny, camera.nx},
+                    KOKKOS_LAMBDA(const int iy, const int ix)
+                    {
+                        const TF r = radiance(iy, ix);
+                        xyz(0, iy, ix) += fx*r;
+                        xyz(1, iy, ix) += fy*r;
+                        xyz(2, iy, ix) += fz*r;
+                    });
+        }
+    }
+}

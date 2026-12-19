@@ -74,6 +74,24 @@ def test_a_lambertian_floor_under_clear_air(rte3d, mu0):
         np.testing.assert_allclose(img, alb*mu0*1000.0/np.pi, rtol=1e-6)
 
 
+def test_no_ray_is_lost_running_parallel_to_a_face(rte3d):
+    # Straight down under a sun straight overhead, the camera's rays and the rays to
+    # the sun have horizontal components of exactly zero, and in a tall box in single
+    # precision one of them now and then lands exactly on a block face, where the
+    # distance to it was 0/0. That ended the transmittance at zero and lost the
+    # floor's light from one ray in a few thousand.
+    # Many short runs rather than one long one, so that a lost ray costs its pixel a
+    # clear 1/256 and a single-precision sum of thousands of rays does not drift.
+    z_lev = np.linspace(0.0, 70000.0, NZ + 1)
+    cam = rte3d.Camera('toa', 3, 2, pitch=90.0)
+    for seed in range(32):
+        img = rte3d.trace_rays_bw_sw(
+            uniform(1e-12), uniform(0.0), np.full(NCOL, 0.3),
+            nx=NX, ny=NY, nz=NZ, dx=DX, dy=DY, z_lev=z_lev, kn_x=1, kn_y=1, kn_z=4,
+            camera=cam, mu0=1.0, inc_dir=1.0, photons_per_pixel=256, seed=seed)
+        np.testing.assert_allclose(img, 0.3/np.pi, rtol=exact_rtol(rte3d))
+
+
 def test_the_camera_sees_the_sun_through_the_air(rte3d):
     # A narrow camera on the ground pointed at the sun: every ray lands in the disk,
     # and sees its radiance, the beam irradiance over the disk's solid angle, times

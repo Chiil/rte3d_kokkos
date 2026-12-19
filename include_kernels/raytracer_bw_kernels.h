@@ -1,5 +1,7 @@
 #pragma once
 
+#include <limits>
+
 #include "random.h"
 #include "raytracer_bw.h"
 #include "raytracer_common.h"
@@ -166,6 +168,19 @@ namespace Rt_bw_kernels
         TF k_null = TF(0.), k_null_inv = TF(0.);
     };
 
+    // The distance along a ray to the block face ahead of it in one horizontal axis,
+    // to_face away in that coordinate. A ray running parallel to the face never meets
+    // it. That is spelled out rather than left to to_face/0: fast math does not promise
+    // an infinity there, and on the face itself it is 0/0, a NaN that ends the walk.
+    // Camera rays straight down and a sun straight up have such components, and in
+    // single precision a ray lands exactly on a face often enough to matter.
+    KOKKOS_INLINE_FUNCTION
+    TF face_distance(const TF to_face, const TF direction)
+    {
+        return direction == TF(0.) ? std::numeric_limits<TF>::max()
+                                   : Kokkos::abs(to_face/direction);
+    }
+
     template<bool dz_constant>
     RTE3D_DEVICE_FUNCTION
     void enter_block(
@@ -178,12 +193,12 @@ namespace Rt_bw_kernels
         b.z_lo = g.kn_z.face<dz_constant>(b.k);
         b.z_hi = g.kn_z.face<dz_constant>(b.k+1);
 
-        const TF sx = Kokkos::abs((direction.x > 0
+        const TF sx = face_distance(direction.x > 0
                 ? (b.i+1)*g.kn_grid_d.x - position.x
-                : b.i*g.kn_grid_d.x - position.x) / direction.x);
-        const TF sy = Kokkos::abs((direction.y > 0
+                : b.i*g.kn_grid_d.x - position.x, direction.x);
+        const TF sy = face_distance(direction.y > 0
                 ? (b.j+1)*g.kn_grid_d.y - position.y
-                : b.j*g.kn_grid_d.y - position.y) / direction.y);
+                : b.j*g.kn_grid_d.y - position.y, direction.y);
         const TF sz = Kokkos::abs((direction.z > 0
                 ? b.z_hi - position.z
                 : b.z_lo - position.z) / direction.z);

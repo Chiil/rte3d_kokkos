@@ -44,6 +44,11 @@ independent-column = false
 # as sw_radiance (cam_y, cam_x) in W/m2/sr. Needs the grid, as raytracing does.
 camera = false
 
+# True colour from the same camera: the CIE X, Y and Z images, written as xyz
+# (xyz, cam_y, cam_x). Only the bands that carry colour are traced, each split into
+# n-sub wavelength intervals of [camera] with their own Rayleigh scattering.
+camera-xyz = false
+
 [longwave]
 # The same two solvers for the longwave, chosen the same way.
 plane-parallel = true
@@ -91,6 +96,10 @@ fov = 0.0
 
 # Rays per pixel per g-point.
 photons-per-pixel = 64
+
+# Wavelength intervals per band for camera-xyz. 1 traces each band once with RRTMGP's
+# own Rayleigh scattering.
+n-sub = 3
 
 [files]
 # Bare names are looked up in extern/rrtmgp-data; anything with a separator in it is
