@@ -42,6 +42,8 @@ precision the fluxes agree with the reference to about 1e-13.
 | LW two-stream source rewritten without the divide-by-τ difference | The reference's error grows like eps/τ (37.6 W/m² single precision at τ = 1e-6) |
 | Ray tracers keep every new direction at least 1e-6 off the horizontal in cosine | A deviate of exactly 0 or 0.5 (one in 2^24 in single precision) gave `direction.z == 0`, a photon that cannot leave its layer |
 | Ray tracers end a photon after 10^7 events, depositing its weight in its last cell | Where `k_abs/k_ext_null` rounds `1 - f_abs` to one, a trapped photon never loses weight and hung the whole launch |
+| Ray tracers clamp a cell's absorption to `[0, k_null]` (after rte-rrtmgp-cpp #86) | Rounding can put the scattering a hair above the extinction, and a collision a rounding from a block face can land in a cell of the next block; unclamped, the weight leaves `[0, 1]` |
+| Backward SW: a ray is in the solar disk when `\|d×s\|² < sin²(half angle)`, not `d·s > cos(half angle)` (after rte-rrtmgp-cpp #86) | In single precision the cosine of the half angle is 180 roundings from one, and the dot product's own rounding moves the edge of the disk by about a percent |
 
 ## Reference defects
 
@@ -74,6 +76,8 @@ compare against the reference in all three cases, so a reference before #437 fai
 |---|---|
 | 3D Monte Carlo ray tracers for SW and LW (after rte-rrtmgp-cpp) | 3D radiation for LES; use the same gas and cloud optics as the two-stream |
 | Integer photon counters (fixed point) and per-thread seeding | Traces reproduce bit for bit; RNG setup is cheaper |
+| Null-collision blocks take exactly the cells they overlap (after rte-rrtmgp-cpp #86; the reference took one cell of the next block too) | Fewer null collisions next to clouds that sit just beyond a block face |
+| SW forward tracer: a nonzero seed XORs a digital shift into the quasi-random pixel sequence (after rte-rrtmgp-cpp #86) | Repeated seeded calls draw photons from other points, not the same ones; every pixel keeps its photon count; seed 0 unchanged |
 | `min_mfp_grid_ratio` fallback to plane-parallel for opaque g-points | No photons spent where there is no horizontal transport |
 | Ray tracers take the box's face heights `z_lev`, which may be unequally spaced (after rte-rrtmgp-cpp #79); the opacity test for the fallback is on extinction | LES grids are stretched in the vertical; the walk is compiled for both spacings and takes the equal-spacing arithmetic where it applies |
 | SW ray tracer: a surface type per column, Lambertian, specular water (Fresnel, n = 1.34) or water with a Lambertian albedo below (after rte-rrtmgp-cpp #82); all Lambertian by default | Water mirrors the sun; a Lambertian surface draws no extra random number, so its traces are unchanged |

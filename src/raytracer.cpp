@@ -191,6 +191,17 @@ void Raytracer::bundle_optics_tod(
 
 // Largest extinction in each block of the coarse grid, which is what the
 // null-collision transport marches on. Reference: create_knull_grid.
+//
+// Each block takes exactly the cells it overlaps, in integer arithmetic. The
+// reference took one cell of the next block as well (fixed upstream in
+// rte-rrtmgp-cpp #86), which raises a block's maximum wherever a cloud sits just
+// beyond its face. Horizontally the blocks are equal in metres and may cut through
+// cells. Vertically they hold whole cells on a stretched grid, block kn_k starting at
+// cell kn_k*nz/kn_z (see Grid), but are equal in metres again on an equally spaced
+// one, where the walk takes the arithmetic path; the bound below covers both, and
+// takes one cell too many on a stretched grid whose nz is not a multiple of kn_z. A
+// collision that rounds into a cell across the face is caught by the clamp on k_abs
+// in the walks.
 void Raytracer::create_knull_grid(
         const Grid& grid, const Array_map_2d<const Optics_cell>& optics,
         const Array_3d<TF>& k_null)
@@ -198,19 +209,16 @@ void Raytracer::create_knull_grid(
     const Vector<int> cells = grid.cells();
     const Vector<int> kn = grid.kn_cells();
 
-    const TF fx = TF(cells.x)/TF(kn.x);
-    const TF fy = TF(cells.y)/TF(kn.y);
-    const TF fz = TF(cells.z)/TF(kn.z);
-
     parallel_for_3d("rt_knull_grid", {0, 0, 0}, {kn.z, kn.y, kn.x},
         KOKKOS_LAMBDA(const int kn_k, const int kn_j, const int kn_i)
         {
-            const int i0 = static_cast<int>(kn_i*fx);
-            const int i1 = Kokkos::min(cells.x - 1, static_cast<int>((kn_i + 1)*fx));
-            const int j0 = static_cast<int>(kn_j*fy);
-            const int j1 = Kokkos::min(cells.y - 1, static_cast<int>((kn_j + 1)*fy));
-            const int k0 = static_cast<int>(kn_k*fz);
-            const int k1 = Kokkos::min(cells.z - 1, static_cast<int>((kn_k + 1)*fz));
+            // First cell: floor(n*cells/kn). Last cell: ceil((n+1)*cells/kn) - 1.
+            const int i0 = static_cast<int>((static_cast<long long>(kn_i)*cells.x)/kn.x);
+            const int i1 = static_cast<int>((static_cast<long long>(kn_i + 1)*cells.x + kn.x - 1)/kn.x) - 1;
+            const int j0 = static_cast<int>((static_cast<long long>(kn_j)*cells.y)/kn.y);
+            const int j1 = static_cast<int>((static_cast<long long>(kn_j + 1)*cells.y + kn.y - 1)/kn.y) - 1;
+            const int k0 = static_cast<int>((static_cast<long long>(kn_k)*cells.z)/kn.z);
+            const int k1 = static_cast<int>((static_cast<long long>(kn_k + 1)*cells.z + kn.z - 1)/kn.z) - 1;
 
             TF k_max = k_null_min();
             for (int k=k0; k<=k1; ++k)
@@ -573,6 +581,7 @@ void Raytracer::trace_bundled(
     scene.qrng_shift_x = pow2_shift(qrng_nx);
     scene.qrng_shift_y = pow2_shift(qrng_ny);
     scene.qrng = scratch.qrng.view();
+    scene.qrng_xor = Rand::qrng_shift(seed);
 
     // Photons are drawn over the power-of-two lattice the quasi-random sequence
     // covers, and the ones that land outside the grid are thrown away, which is what
@@ -593,8 +602,9 @@ void Raytracer::trace_bundled(
 
     const unsigned int gpt_offset = static_cast<unsigned int>(igpt*photons_total);
 
-    // The seed only changes the pseudo-random draws. The quasi-random pixel sequence
-    // stays, so every pixel still gets photons_per_pixel photons.
+    // The seed changes the pseudo-random draws, and shifts the quasi-random pixel
+    // sequence (scene.qrng_xor above), which leaves every pixel photons_per_pixel
+    // photons.
     const unsigned int seed_xor = Rand::seed_offset(seed);
 
     const auto args = std::make_tuple(

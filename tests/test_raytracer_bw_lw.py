@@ -117,11 +117,13 @@ def test_a_cloudy_box_in_equilibrium_looks_the_same_everywhere_in_the_mean(rte3d
 
 def test_scattering_equilibrium_holds_in_the_mean(rte3d):
     # A scattering cloud does not change what an isothermal scene in equilibrium looks
-    # like; the walk gets it right in the mean, through Russian roulette.
+    # like; the walk gets it right in the mean, through Russian roulette. The image
+    # mean scatters by 0.1% over seeds at this photon count, so the tolerance is
+    # five standard deviations.
     tau_cld = uniform(0.0)
     tau_cld[4:10, :] = 3.0
     img = trace(rte3d, toa_camera(rte3d, 0.8), uniform(0.02), uniform(B),
-                sfc_source=B, inc_dif=np.pi*B, ppp=1024,
+                sfc_source=B, inc_dif=np.pi*B, ppp=8192,
                 tau_cld=tau_cld, ssa_cld=uniform(0.9), asy_cld=uniform(0.85))
     assert abs(img.mean()/B - 1.0) < 5e-3
 

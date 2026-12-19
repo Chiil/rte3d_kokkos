@@ -89,8 +89,21 @@ namespace Rt_bw_kernels
 
     // The solar disk, half an angle of 0.266 degrees, as the reference has it. A ray
     // sees the sun when it points within the disk.
-    KOKKOS_INLINE_FUNCTION constexpr TF cos_half_angle_sun() { return TF(0.9999891776066407); }
+    KOKKOS_INLINE_FUNCTION constexpr TF sin2_half_angle_sun() { return TF(2.164466959431298e-05); }
     KOKKOS_INLINE_FUNCTION constexpr double sun_solid_angle() { return 6.799910294339209e-05; }   // 2*pi*(1 - cos)
+
+    // Whether direction d points into the solar disk about s, both unit vectors. Tested
+    // on the sine of the angle between them, |d x s|^2 < sin^2, rather than on its
+    // cosine: in single precision the cosine of the half angle is 1 - 1.1e-5, within
+    // some 180 roundings of one, and a dot product's own rounding shifts the edge of
+    // the disk by a percent or so. The sine squared has the full relative precision.
+    // Reference: sun_cone in rte-rrtmgp-cpp #86.
+    KOKKOS_INLINE_FUNCTION
+    bool in_sun_disk(const Vector<TF>& d, const Vector<TF>& s)
+    {
+        const Vector<TF> dxs = cross(d, s);
+        return dot(d, s) > TF(0.) && dot(dxs, dxs) < sin2_half_angle_sun();
+    }
 
 
     // Start a ray from pixel pix of the camera, at a random point within the pixel.
@@ -355,9 +368,10 @@ namespace Rt_bw_kernels
                 const int k = g.z.index<dz_constant>(position.z);
                 const int ij = g.column(i, j);
 
+                // Clamped to [0, k_null], as in the forward walks.
                 const Optics_cell optics = g.optics(k, ij);
                 const TF k_sca_tot = optics.k_sca_gas + optics.k_sca_cld;
-                const TF k_abs = optics.k_ext - k_sca_tot;
+                const TF k_abs = Kokkos::min(b.k_null, Kokkos::max(TF(0.), optics.k_ext - k_sca_tot));
                 const TF f_abs = k_abs*b.k_null_inv;
 
                 // A ray travelling down into the top cell sees what it emits upward.
@@ -522,7 +536,7 @@ namespace Rt_bw_kernels
         Block b;
 
         // The camera itself looking into the sun.
-        if (dot(direction, s.to_sun) > cos_half_angle_sun())
+        if (in_sun_disk(direction, s.to_sun))
             radiance += s.sun_radiance*transmission<dz_constant>(g, position, s.to_sun, s_min, rng);
 
         for (int n_events=0; n_events<max_events(); ++n_events)
@@ -560,7 +574,7 @@ namespace Rt_bw_kernels
                     // the camera, the specular part all of it, but only when the
                     // mirrored ray lands in the solar disk.
                     TF p_sun = refl.diff*Kokkos::max(s.to_sun.z, TF(0.))*TF(1./M_PI)*s.sun_irradiance;
-                    if (refl.spec > TF(0.) && dot(mirrored, s.to_sun) > cos_half_angle_sun())
+                    if (refl.spec > TF(0.) && in_sun_disk(mirrored, s.to_sun))
                         p_sun += refl.spec*s.sun_radiance;
                     if (p_sun > TF(0.))
                         radiance += weight*p_sun*transmission<dz_constant>(g, position, s.to_sun, s_min, rng);
@@ -611,10 +625,11 @@ namespace Rt_bw_kernels
 
                 const Optics_cell optics = g.optics(k, g.column(i, j));
                 const TF k_sca_tot = optics.k_sca_gas + optics.k_sca_cld;
-                const TF k_abs = optics.k_ext - k_sca_tot;
+                const TF k_abs = Kokkos::min(b.k_null, Kokkos::max(TF(0.), optics.k_ext - k_sca_tot));
 
                 // As in the forward walk, k_abs/k_null rather than its complement,
-                // so that a conservative cell leaves the weight exactly alone.
+                // so that a conservative cell leaves the weight exactly alone, and
+                // k_abs clamped to [0, k_null].
                 weight *= TF(1.) - k_abs*b.k_null_inv;
                 roulette(weight, rng);
                 if (weight == TF(0.))
@@ -669,7 +684,7 @@ namespace Rt_bw_kernels
                 sum += walk_sw<dz_constant>(s, position, direction, s_min, rng);
             else
                 sum += s.sky_radiance
-                        + (dot(direction, s.to_sun) > cos_half_angle_sun() ? s.sun_radiance : TF(0.));
+                        + (in_sun_disk(direction, s.to_sun) ? s.sun_radiance : TF(0.));
         }
 
         return sum/photons_per_pixel;

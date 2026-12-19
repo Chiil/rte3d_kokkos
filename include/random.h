@@ -109,6 +109,26 @@ namespace Rand
     }
 
 
+    // The digital shift a seed applies to the quasi-random sequence: 32 bits XORed
+    // into each of its two dimensions (Kollig and Keller, 2002). XOR maps each pixel
+    // of the power-of-two lattice onto another, so every pixel still gets the same
+    // number of photons, only from other points of it. Seed 0 gives no shift, so a
+    // call without a seed draws exactly what it always did. On CUDA and HIP this is
+    // what XORing the scramble constants does, which is how rte-rrtmgp-cpp applies it
+    // (#86). A stream of its own, from the low half of the mix of a different
+    // constant than seed_offset's.
+    inline std::uint64_t qrng_shift(const unsigned int seed)
+    {
+        if (seed == 0)
+            return 0ull;
+
+        std::uint64_t z = seed + 0x632be59bd9b4e019ULL;
+        z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ULL;
+        z = (z ^ (z >> 27)) * 0x94d049bb133111ebULL;
+        return z ^ (z >> 31);
+    }
+
+
     // A uniform deviate in [0, 1). Seeded per thread, so a run is reproducible for a
     // given photon count and backend.
     //
@@ -193,14 +213,17 @@ namespace Rand
     // of 32-bit integers, which the caller maps onto the horizontal grid.
     //
     // offset is the photon's index in the global sequence, so that the threads of one
-    // launch together walk one contiguous block of it.
+    // launch together walk one contiguous block of it. shift is qrng_shift's: its low
+    // half XORed into x, its high half into y.
     struct Qrng_2d
     {
         RTE3D_DEVICE_FUNCTION
-        Qrng_2d(const Qrng_vectors& v, const unsigned int offset)
+        Qrng_2d(const Qrng_vectors& v, const unsigned int offset, const std::uint64_t shift = 0ull) :
             #if !defined(USECUDA) && !defined(USEHIP)
-            : rng_x(offset*2 + 1), rng_y(offset*2 + 2)
+            rng_x(offset*2 + 1), rng_y(offset*2 + 2),
             #endif
+            shift_x(static_cast<unsigned int>(shift)),
+            shift_y(static_cast<unsigned int>(shift >> 32))
         {
             #if defined(USECUDA)
             curand_init(v.vectors, v.constants[0], offset, &state_x);
@@ -226,6 +249,8 @@ namespace Rand
             x = static_cast<unsigned int>(rng_x.next() >> 32);
             y = static_cast<unsigned int>(rng_y.next() >> 32);
             #endif
+            x ^= shift_x;
+            y ^= shift_y;
         }
 
         #if defined(USECUDA) || defined(USEHIP)
@@ -235,5 +260,7 @@ namespace Rand
         Rng rng_x;
         Rng rng_y;
         #endif
+        unsigned int shift_x;
+        unsigned int shift_y;
     };
 }

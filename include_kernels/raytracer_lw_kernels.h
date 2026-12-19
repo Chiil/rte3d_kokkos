@@ -541,12 +541,14 @@ namespace Rt_lw_kernels
                 // exactly alone: the second form would multiply k_ext_null by its own
                 // rounded reciprocal and come back a rounding short of one, and that
                 // shortfall accumulates over a scattering photon's many collisions.
-                const TF k_abs = k_ext - k_sca_tot;
+                //
+                // Clamped to [0, k_ext_null], as in the shortwave walk.
+                const TF k_abs = Kokkos::min(k_ext_null, Kokkos::max(TF(0.), k_ext - k_sca_tot));
                 const TF f_abs = k_abs*k_ext_null_inv;
                 const TF f_no_abs = TF(1.) - f_abs;
 
                 // What the extinction leaves once the absorption is out of it. Never
-                // negative, k_ext_null being the largest extinction in the block.
+                // negative, given the clamp above.
                 const TF k_ext_no_abs = k_ext_null - k_abs;
 
                 absorbed += weight*f_abs;

@@ -81,6 +81,7 @@ namespace Rt_kernels
         unsigned int qrng_shift_x = 31, qrng_shift_y = 31;
 
         Rand::Qrng_vectors qrng;
+        std::uint64_t qrng_xor = 0;     // the seed's digital shift, Rand::qrng_shift
 
         KOKKOS_INLINE_FUNCTION
         int column(const int i, const int j) const { return i + j*grid_cells.x; }
@@ -218,7 +219,7 @@ namespace Rt_kernels
             const unsigned int qrng_offset, const unsigned int rng_seed)
     {
         Rand::Rng rng(rng_seed);
-        Rand::Qrng_2d qrng(s.qrng, qrng_offset);
+        Rand::Qrng_2d qrng(s.qrng, qrng_offset, s.qrng_xor);
 
         // The nudge that carries a photon past a cell face it has just landed on.
         const TF s_min = Kokkos::max(s.grid_size.z,
@@ -468,12 +469,18 @@ namespace Rt_kernels
                 // exactly alone: the second form would multiply k_ext_null by its own
                 // rounded reciprocal and come back a rounding short of one, and that
                 // shortfall accumulates over a scattering photon's many collisions.
-                const TF k_abs = k_ext - k_sca_tot;
+                //
+                // Clamped to [0, k_ext_null]: rounding can put the scattering a hair
+                // above the extinction, and a collision a rounding from a block face
+                // can land in a cell of the next block, whose extinction may exceed
+                // this block's maximum. Unclamped, either would take the weight above
+                // one or below zero.
+                const TF k_abs = Kokkos::min(k_ext_null, Kokkos::max(TF(0.), k_ext - k_sca_tot));
                 const TF f_abs = k_abs*k_ext_null_inv;
                 const TF f_no_abs = TF(1.) - f_abs;
 
                 // What the extinction leaves once the absorption is out of it. Never
-                // negative, k_ext_null being the largest extinction in the block.
+                // negative, given the clamp above.
                 const TF k_ext_no_abs = k_ext_null - k_abs;
 
                 absorbed += weight*f_abs;
