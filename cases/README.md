@@ -37,7 +37,8 @@ cd /path/to/rte3d                                        # the repository root
 export RTE3D_PYTHON_PATH=$PWD/build_cpu_dp/main_python   # or build_cpu_sp, build_gpu_dp, build_gpu_sp
 ```
 
-Each case's README gives the build it is meant for and the full set of commands.
+Each case's README gives the build it is meant for and, for every run, one complete
+block of commands, these two lines included, to paste whole.
 
 In full:
 
@@ -143,6 +144,8 @@ Row 0 of an image is the bottom of the picture.
 before you have written your own reader:
 
 ```bash
+cd /path/to/rte3d                                        # the repository root
+export RTE3D_PYTHON_PATH=$PWD/build_cpu_dp/main_python
 python cases/make_input.py mycase --nx 64 --ny 64 --clouds
 python cases/run_case.py mycase
 ```

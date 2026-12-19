@@ -6,21 +6,18 @@ quantities `rlu`, `rld`, `rsu`, `rsd`.
 
 ## How to run
 
-Every command runs from the repository root, in a shell where the environment is
+The block below is complete: paste it whole into a shell where the environment is
 loaded. `RTE3D_PYTHON_PATH` tells the scripts which rte3d build to import; without it
 they stop at the import.
 
 ```bash
 cd /path/to/rte3d                                        # the repository root
 export RTE3D_PYTHON_PATH=$PWD/build_cpu_dp/main_python
-```
-
-Then run it. The input and reference fluxes are read from `extern/rrtmgp-data/`; the
-output goes to the current directory unless `-o` says otherwise, so point it here:
-
-```bash
 python cases/rfmip_rte/run_rfmip_rte.py --plot -o cases/rfmip_rte/rfmip_fluxes.nc
 ```
+
+The input and reference fluxes are read from `extern/rrtmgp-data/`; the output goes to
+the current directory unless `-o` says otherwise, so the block points it here.
 
 | flag | default | meaning |
 |---|---|---|

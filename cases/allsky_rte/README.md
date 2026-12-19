@@ -12,23 +12,20 @@ two cases cover both vertical orientations.
 
 #### How to run
 
-Every command runs from the repository root, in a shell where the environment is
+The block below is complete: paste it whole into a shell where the environment is
 loaded. `RTE3D_PYTHON_PATH` tells the scripts which rte3d build to import; without it
 they stop at the import.
 
 ```bash
 cd /path/to/rte3d                                        # the repository root
 export RTE3D_PYTHON_PATH=$PWD/build_cpu_dp/main_python
+python cases/allsky_rte/run_allsky_rte.py --plot -o cases/allsky_rte/allsky_fluxes.nc
 ```
 
 Use a double-precision build: the check is to round-off, which single precision does
-not meet. Then run it. The input and reference fluxes are read from
-`extern/rrtmgp-data/`; the output goes to the current directory unless `-o` says
-otherwise, so point it here:
-
-```bash
-python cases/allsky_rte/run_allsky_rte.py --plot -o cases/allsky_rte/allsky_fluxes.nc
-```
+not meet. The input and reference fluxes are read from `extern/rrtmgp-data/`; the
+output goes to the current directory unless `-o` says otherwise, so the block points it
+here.
 
 | flag | default | meaning |
 |---|---|---|

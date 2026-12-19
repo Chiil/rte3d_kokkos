@@ -8,26 +8,21 @@ Cloud is liquid-only and thin: 1.3% of cells, 19% of columns.
 
 ## How to run
 
-Every command runs from the repository root, in a shell where the environment is
+The block below is complete: paste it whole into a shell where the environment is
 loaded. `RTE3D_PYTHON_PATH` tells the scripts which rte3d build to import; without it
 they stop at the import.
 
 ```bash
-cd /path/to/rte3d                                        # the repository root
+cd /path/to/rte3d                                               # the repository root
 export RTE3D_PYTHON_PATH=$PWD/build_gpu_sp/main_python
-```
-
-`build_gpu_sp` is the build the ray tracer is benchmarked with; `build_cpu_sp`, or any
-other build, runs it too.
-
-Then fetch the input once (26 MB, checksum-verified; does nothing if it is already
-here), solve it, and optionally plot:
-
-```bash
 python cases/fetch_data.py les_cloudfield                       # -> les_cloudfield_input.nc
 python cases/run_case.py cases/les_cloudfield/les_cloudfield    # -> les_cloudfield_output.nc
 python cases/les_cloudfield/plot_solvers.py                     # optional, needs matplotlib
 ```
+
+`build_gpu_sp` is the build the ray tracer is benchmarked with; `build_cpu_sp`, or any
+other build, runs it too. The input is fetched once (26 MB, checksum-verified); fetching
+again does nothing if it is already here.
 
 The settings are in [`les_cloudfield.toml`](les_cloudfield.toml). It is run by the
 general runner, [`run_case.py`](../README.md#run_casepy--the-general-runner), whose
@@ -78,10 +73,14 @@ this field, see [`RESULTS.md`](../RESULTS.md#les_cloudfield).
 [`les_cloudfield_backward.toml`](les_cloudfield_backward.toml) takes pictures of the
 same field instead, with the camera of the reference's `test.ini`: 512 x 512 pixels from
 2500 m over the domain's corner, looking north-west and 55 degrees down across the
-clouds. It reads the same input and writes its own output:
+clouds. It reads the same input and writes its own output. As above, the block is
+complete:
 
 ```bash
-python cases/run_case.py cases/les_cloudfield/les_cloudfield_backward   # -> les_cloudfield_backward_output.nc
+cd /path/to/rte3d                                                        # the repository root
+export RTE3D_PYTHON_PATH=$PWD/build_gpu_sp/main_python
+python cases/fetch_data.py les_cloudfield                                # -> les_cloudfield_input.nc
+python cases/run_case.py cases/les_cloudfield/les_cloudfield_backward    # -> les_cloudfield_backward_output.nc
 ```
 
 The output holds `sw_radiance` and `lw_radiance`, radiance images in W/m2/sr, and

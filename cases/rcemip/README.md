@@ -12,24 +12,19 @@ one, and only [`rcemip.toml`](rcemip.toml) is kept in git.
 
 ## How to run
 
-Every command runs from the repository root, in a shell where the environment is
+The block below is complete: paste it whole into a shell where the environment is
 loaded. `RTE3D_PYTHON_PATH` tells the scripts which rte3d build to import; without it
 they stop at the import.
 
 ```bash
-cd /path/to/rte3d                                        # the repository root
+cd /path/to/rte3d                                                       # the repository root
 export RTE3D_PYTHON_PATH=$PWD/build_gpu_sp/main_python
-```
-
-`build_gpu_sp` is the build the ray tracer is benchmarked with; `build_cpu_sp`, or any
-other build, runs it too.
-
-Then write the input file and solve it:
-
-```bash
 python cases/make_input.py cases/rcemip/rcemip --clouds --no-settings   # -> rcemip_input.nc
 python cases/run_case.py cases/rcemip/rcemip                            # -> rcemip_output.nc
 ```
+
+`build_gpu_sp` is the build the ray tracer is benchmarked with; `build_cpu_sp`, or any
+other build, runs it too. The first command writes the input file, the second solves it.
 
 The settings are in [`rcemip.toml`](rcemip.toml). It is run by the general runner,
 [`run_case.py`](../README.md#run_casepy--the-general-runner), whose section documents
