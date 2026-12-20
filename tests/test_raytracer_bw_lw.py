@@ -55,6 +55,26 @@ def binomial_tol(p, n, scale, nsigma=5.0):
     return nsigma*scale*np.sqrt(max(p*(1.0 - p), 1e-12)/n)
 
 
+def pixel_sigma(img):
+    """The standard deviation of an image's mean, from the spread of its pixels, which
+    draw independent streams."""
+    return img.std(ddof=1)/np.sqrt(img.size)
+
+
+def mean_tol(img, p, ppp, scale, nsigma=5.0):
+    """Five standard deviations of the mean of an image of ppp rays per pixel.
+
+    Binomial if every ray scores scale with chance p, which holds where a collision
+    absorbs all a ray has. Where the extinction is below k_null_min, 1e-3 per metre,
+    the null-collision grid still holds that much, a collision absorbs only part, and
+    Russian roulette on the rest lets one ray score several times: unbiased, but far
+    noisier, eighteen times the variance for a slab of 6.25e-4 per metre seen at a
+    cosine of 0.25. The image's own pixel spread covers both; the binomial value is a
+    floor, against an image that happens to come out smooth.
+    """
+    return max(binomial_tol(p, img.size*ppp, scale, nsigma), nsigma*pixel_sigma(img))
+
+
 def exp_int(order, x, n=200000):
     """E_n(x) = int_0^1 mu^(n-2)*exp(-x/mu) dmu, by the midpoint rule."""
     mu = (np.arange(n) + 0.5)/n
@@ -75,7 +95,7 @@ def test_a_slab_over_a_black_floor_is_beer_lambert_along_the_ray(rte3d, tau_tot,
     img = trace(rte3d, toa_camera(rte3d, mu), uniform(tau_tot/NZ), uniform(B, NZ + 1), ppp=ppp)
 
     p = 1.0 - np.exp(-tau_tot/mu)
-    assert abs(img.mean() - B*p) < binomial_tol(p, NCOL*ppp, B)
+    assert abs(img.mean() - B*p) < mean_tol(img, p, ppp, B)
 
 
 CAMERAS = ['toa', 'fisheye_up', 'fisheye_side', 'rectangular']
@@ -180,9 +200,11 @@ def test_the_seed_changes_the_noise_but_not_the_mean(rte3d):
     a_again = trace(rte3d, cam, uniform(0.05), src, sfc_source=160.0, seed=1, **kwargs)
     b = trace(rte3d, cam, uniform(0.05), src, sfc_source=160.0, seed=2, **kwargs)
 
+    # The two means differ by their noise alone: five standard deviations of the
+    # difference, from the pixel spread. A fixed one percent was two of them here.
     np.testing.assert_array_equal(a, a_again)
     assert not np.array_equal(a, b)
-    assert abs(a.mean() - b.mean()) < 0.01*a.mean()
+    assert abs(a.mean() - b.mean()) < 5.0*np.hypot(pixel_sigma(a), pixel_sigma(b))
 
 
 def test_stretched_grid_is_beer_lambert_along_the_ray(rte3d):
@@ -191,7 +213,7 @@ def test_stretched_grid_is_beer_lambert_along_the_ray(rte3d):
     img = trace(rte3d, toa_camera(rte3d, mu), uniform(tau_tot/NZ), uniform(B, NZ + 1),
                 z_lev=z_lev, ppp=ppp)
     p = 1.0 - np.exp(-tau_tot/mu)
-    assert abs(img.mean() - B*p) < binomial_tol(p, NCOL*ppp, B)
+    assert abs(img.mean() - B*p) < mean_tol(img, p, ppp, B)
 
 
 def test_layers_above_the_box_are_lumped_into_its_top_cell(rte3d):
@@ -201,7 +223,7 @@ def test_layers_above_the_box_are_lumped_into_its_top_cell(rte3d):
     img = trace(rte3d, toa_camera(rte3d, mu), uniform(tau_tot/nlay, nlay),
                 uniform(B, nlay + 1), ppp=ppp)
     p = 1.0 - np.exp(-tau_tot/mu)
-    assert abs(img.mean() - B*p) < binomial_tol(p, NCOL*ppp, B)
+    assert abs(img.mean() - B*p) < mean_tol(img, p, ppp, B)
 
 
 def test_the_split_lumped_cell_shows_each_direction_its_own_source(rte3d):
@@ -244,12 +266,12 @@ def test_the_split_lumped_cell_shows_each_direction_its_own_source(rte3d):
 
     # Looking down into it sees the upward emission, entering through the top.
     look_down = trace(rte3d, toa_camera(rte3d, 1.0), tau, src, **common)
-    assert abs(look_down.mean() - seen(top_up, bot_up)) < binomial_tol(p, NCOL*ppp, b_max)
+    assert abs(look_down.mean() - seen(top_up, bot_up)) < mean_tol(look_down, p, ppp, b_max)
 
     # Looking up, the downward emission, entering through the bottom.
     up_cam = rte3d.Camera('rectangular', 8, 8, position=(400., 400., 10.), pitch=-90., fov=1.)
     look_up = trace(rte3d, up_cam, tau, src, **common)
-    assert abs(look_up.mean() - seen(bot_dn, top_dn)) < binomial_tol(p, NCOL*ppp, b_max)
+    assert abs(look_up.mean() - seen(bot_dn, top_dn)) < mean_tol(look_up, p, ppp, b_max)
 
 
 def test_a_camera_above_the_box_sees_what_the_toa_camera_sees(rte3d):
@@ -257,7 +279,7 @@ def test_a_camera_above_the_box_sees_what_the_toa_camera_sees(rte3d):
     p = 1.0 - np.exp(-0.08*NZ/mu)
     above = rte3d.Camera('rectangular', 8, 8, position=(400., 400., 20000.), pitch=90., fov=0.5)
     img = trace(rte3d, above, tau, uniform(B, NZ + 1), ppp=ppp)
-    assert abs(img.mean() - B*p) < binomial_tol(p, NCOL*ppp, B)
+    assert abs(img.mean() - B*p) < mean_tol(img, p, ppp, B)
 
 
 def test_a_camera_above_the_box_looking_up_sees_only_space(rte3d):
