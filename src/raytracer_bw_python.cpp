@@ -186,7 +186,8 @@ void Raytracer_bw::init_python_bindings(py::module_& m)
            const std::optional<Numpy::In<int>>& sfc_type,
            const bool top_at_1,
            const int kn_x, const int kn_y, const int kn_z,
-           const unsigned int seed) -> py::object
+           const unsigned int seed,
+           const TF q_estimate) -> py::object
         {
             Runtime::get();
 
@@ -222,7 +223,7 @@ void Raytracer_bw::init_python_bindings(py::module_& m)
                     as_const_1d(sfc_alb_d),
                     Array_map_1d<const int>(sfc_type_d.data(), ncol),
                     mu0, azi, inc_dir, inc_dif,
-                    radiance, scratch, seed);
+                    radiance, scratch, seed, q_estimate);
             Kokkos::fence();
 
             return Numpy::from_device(radiance);
@@ -240,10 +241,13 @@ void Raytracer_bw::init_python_bindings(py::module_& m)
         py::arg("top_at_1") = false,
         py::arg("kn_x") = 0, py::arg("kn_y") = 0, py::arg("kn_z") = 0,
         py::arg("seed") = 0,
+        py::arg("q_estimate") = q_estimate_default(),
         "Trace one shortwave g-point backward from a camera into a three-dimensional "
         "box. The inputs are those of trace_rays: (nlay, ncol) optical properties "
         "with ncol = nx*ny, layers from nz-1 upward lumped into the top cell; inc_dir "
-        "is the direct irradiance on a horizontal plane, already times mu0. Returns "
+        "is the direct irradiance on a horizontal plane, already times mu0. "
+        "q_estimate is the roulette on the estimates of the sun and the sky, as a "
+        "share of the radiance of a white surface under them; 0 turns it off. Returns "
         "the radiance image, (camera.ny, camera.nx), in W/m2/sr.");
 
     py::module_ xyz = m.def_submodule(

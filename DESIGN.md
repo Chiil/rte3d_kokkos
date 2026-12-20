@@ -147,7 +147,12 @@ sun and the sky are seen by local estimates at every scattering event and reflec
 with the transmittance to them by ratio tracking. A transmittance below 0.3 goes
 through roulette, which ends a walk into a cloud within a collision or two, as the
 reference's 0-or-1 estimate does, while keeping its fractions above that: those walks
-are most of a shortwave image's time. One thread follows every ray of a
+are most of a shortwave image's time. An estimate that could add less than half the
+radiance of a white surface under the sun and the sky goes through roulette before its
+walk starts, so that back-scatter off cloud drops, a thousandth of the forward peak,
+no longer pays for a walk to the top for nearly nothing. The backward shortwave
+functions take that share as `q_estimate`; 0 turns the roulette off, and makes an image
+of clear air over a floor exact again, which is how the tests check the transport. One thread follows every ray of a
 pixel, so an image needs no atomics; an image of fewer than 65536 pixels splits each
 pixel's rays over enough threads to reach that many, and adds their sums in a fixed
 order, so a small test camera does not leave a GPU idle. `Solver::solve_lw_bw` and `solve_sw_bw` drive them

@@ -149,7 +149,7 @@ def test_a_lambertian_floor_under_empty_air(rte3d, tmp_path, n_sub):
         mu0=mu0, azi=0.4, sfc_alb_dir=np.full((1, ncol), albedo), toa_src=solar,
         band_lims_wavenum=f['band_lims_wavenum'],
         camera=rte3d.Camera('toa', 3, 2, pitch=90.), photons_per_pixel=16,
-        col_dry=np.ones_like(atm['play']), n_sub=n_sub, **atm['grid'])
+        col_dry=np.ones_like(atm['play']), n_sub=n_sub, q_estimate=0.0, **atm['grid'])
 
     ivs = rte3d.xyz.intervals(f['band_lims_wavenum'], n_sub)
     expected = albedo*mu0/np.pi*np.sum(

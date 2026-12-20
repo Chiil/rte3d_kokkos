@@ -405,12 +405,15 @@ void Raytracer_bw::trace_bundled_sw(
         const TF inc_dif,
         const Array_2d<TF>& radiance,
         const Scratch& scratch,
-        const unsigned int seed)
+        const unsigned int seed,
+        const TF q_estimate)
 {
     check_image(camera, radiance);
 
     if (!(mu0 > TF(0.) && mu0 <= TF(1.)))
         throw std::invalid_argument("The backward tracer needs the sun above the horizon");
+    if (!(q_estimate >= TF(0.)))
+        throw std::invalid_argument("q_estimate must not be negative");
 
     const auto optics = Array_map_2d<const Optics_cell>(
             scratch.optics.data(), grid.nz, grid.ncol());
@@ -432,6 +435,9 @@ void Raytracer_bw::trace_bundled_sw(
     scene.sun_irradiance = inc_dir/mu0;
     scene.sun_radiance = TF(scene.sun_irradiance/Rt_bw_kernels::sun_solid_angle());
     scene.sky_radiance = inc_dif*TF(1./M_PI);
+
+    // The radiance of a white surface under the sun and the sky.
+    scene.c_r = q_estimate*(scene.sun_irradiance*TF(1./M_PI) + scene.sky_radiance);
 
     const unsigned int gpt_offset = static_cast<unsigned int>(igpt)*static_cast<unsigned int>(camera.npix());
     const unsigned int seed_xor = Rand::seed_offset(seed);
@@ -462,7 +468,8 @@ void Raytracer_bw::trace_rays_sw(
         const TF inc_dif,
         const Array_2d<TF>& radiance,
         const Scratch& scratch,
-        const unsigned int seed)
+        const unsigned int seed,
+        const TF q_estimate)
 {
     const int nlay = static_cast<int>(tau_gas.extent(0));
 
@@ -472,7 +479,7 @@ void Raytracer_bw::trace_rays_sw(
                                  tau_cld, ssa_cld, asy_cld, scratch.optics);
 
     trace_bundled_sw(grid, camera, photons_per_pixel, igpt, sfc_alb, sfc_type,
-                     mu0, azi, inc_dir, inc_dif, radiance, scratch, seed);
+                     mu0, azi, inc_dir, inc_dif, radiance, scratch, seed, q_estimate);
 }
 
 

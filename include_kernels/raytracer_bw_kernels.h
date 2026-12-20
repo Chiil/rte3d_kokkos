@@ -86,6 +86,7 @@ namespace Rt_bw_kernels
         TF sun_radiance = TF(0.);           // [W/m2/sr], over the solar disk
         TF sun_irradiance = TF(0.);         // [W/m2], normal to the beam
         TF sky_radiance = TF(0.);           // [W/m2/sr], isotropic, entering the top
+        TF c_r = TF(0.);                    // [W/m2/sr], local_estimate's roulette
     };
 
 
@@ -526,6 +527,34 @@ namespace Rt_bw_kernels
     }
 
 
+    // A local estimate towards the sun or the sky: c, what it could contribute -- the
+    // ray's weight times the phase function or the surface's reflection, times the
+    // source -- times the transmittance along direction.
+    //
+    // An estimate below c_r goes through roulette before its transmittance walk: it
+    // survives at c_r with the chance c/c_r, which keeps it unbiased. Most estimates
+    // could add almost nothing, back-scatter off a cloud's drops above all, whose
+    // phase function is a thousandth of the forward peak, yet each paid for a walk
+    // to the top of the box, and those walks were most of an image's time.
+    template<bool dz_constant>
+    RTE3D_DEVICE_FUNCTION
+    TF local_estimate(const Geometry& g, const Vector<TF>& position, const Vector<TF>& direction,
+                      const TF s_min, Rand::Rng& rng, TF c, const TF c_r)
+    {
+        if (!(c > TF(0.)))
+            return TF(0.);
+
+        if (c < c_r)
+        {
+            if (rng()*c_r >= c)
+                return TF(0.);
+            c = c_r;
+        }
+
+        return c*transmission<dz_constant>(g, position, direction, s_min, rng);
+    }
+
+
     // The radiance one ray collects, walking backward from the camera.
     //
     // The sun is seen only through local estimates: at every scattering event and
@@ -537,7 +566,8 @@ namespace Rt_bw_kernels
     // the sky out of the top -- it does not score, because the local estimates have
     // already counted it; except when it has had no event yet, for that is the
     // camera looking straight at it. Absorption is taken out of the weight, as in the
-    // longwave walk. Reference: ray_tracer_kernel_bw_sw.
+    // longwave walk. The estimates go through local_estimate's roulette, at s.c_r;
+    // the camera looking into the sun's disk does not. Reference: ray_tracer_kernel_bw_sw.
     template<bool dz_constant>
     RTE3D_DEVICE_FUNCTION
     TF walk_sw(const Scene_sw& s, Vector<TF> position, Vector<TF> direction,
@@ -545,6 +575,7 @@ namespace Rt_bw_kernels
     {
         const Geometry& g = s.g;
         const bool sky = s.sky_radiance > TF(0.);
+        const TF c_r = s.c_r;
 
         TF radiance = TF(0.);
         TF weight = TF(1.);
@@ -594,8 +625,8 @@ namespace Rt_bw_kernels
                     TF p_sun = refl.diff*Kokkos::max(s.to_sun.z, TF(0.))*TF(1./M_PI)*s.sun_irradiance;
                     if (refl.spec > TF(0.) && in_sun_disk(mirrored, s.to_sun))
                         p_sun += refl.spec*s.sun_radiance;
-                    if (p_sun > TF(0.))
-                        radiance += weight*p_sun*transmission<dz_constant>(g, position, s.to_sun, s_min, rng);
+                    radiance += local_estimate<dz_constant>(
+                            g, position, s.to_sun, s_min, rng, weight*p_sun, c_r);
 
                     // The sky: the mirrored ray sees it directly, and the Lambertian
                     // part sees it along a cosine-weighted direction, which makes the
@@ -603,12 +634,12 @@ namespace Rt_bw_kernels
                     // transmittance along it.
                     if (sky)
                     {
-                        if (refl.spec > TF(0.))
-                            radiance += weight*refl.spec*s.sky_radiance
-                                    *transmission<dz_constant>(g, position, mirrored, s_min, rng);
+                        radiance += local_estimate<dz_constant>(
+                                g, position, mirrored, s_min, rng, weight*refl.spec*s.sky_radiance, c_r);
                         if (refl.diff > TF(0.))
-                            radiance += weight*refl.diff*s.sky_radiance
-                                    *transmission<dz_constant>(g, position, cosine_direction(TF(1.), rng), s_min, rng);
+                            radiance += local_estimate<dz_constant>(
+                                    g, position, cosine_direction(TF(1.), rng), s_min, rng,
+                                    weight*refl.diff*s.sky_radiance, c_r);
                     }
 
                     const bool specular = refl.spec > TF(0.) && rng()*r_tot < refl.spec;
@@ -663,16 +694,18 @@ namespace Rt_bw_kernels
 
                     const Scatterer sc = pick_scatterer(optics, k_sca_tot, rng);
 
-                    radiance += weight*phase(sc, dot(direction, s.to_sun))*s.sun_irradiance
-                            *transmission<dz_constant>(g, position, s.to_sun, s_min, rng);
+                    radiance += local_estimate<dz_constant>(
+                            g, position, s.to_sun, s_min, rng,
+                            weight*phase(sc, dot(direction, s.to_sun))*s.sun_irradiance, c_r);
 
                     // The sky along a uniformly drawn upward direction: its radiance
                     // over a probability density of 1/(2*pi).
                     if (sky)
                     {
                         const Vector<TF> d = uniform_upward(rng);
-                        radiance += weight*phase(sc, dot(direction, d))*TF(2.*M_PI)*s.sky_radiance
-                                *transmission<dz_constant>(g, position, d, s_min, rng);
+                        radiance += local_estimate<dz_constant>(
+                                g, position, d, s_min, rng,
+                                weight*phase(sc, dot(direction, d))*TF(2.*M_PI)*s.sky_radiance, c_r);
                     }
 
                     direction = scatter_direction(direction, sample_cos_scat(sc, rng), rng);

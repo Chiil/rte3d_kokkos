@@ -33,6 +33,16 @@ namespace Raytracer_bw
     using Raytracer::Vector;
 
 
+    // The shortwave tracer's roulette on its local estimates, as a share of the
+    // radiance of a white surface under the sun and the sky: an estimate of the sun
+    // or the sky that could contribute less goes through roulette before its
+    // transmittance walk (see Rt_bw_kernels::local_estimate). On the LES field's
+    // camera a half gave the least variance times time, 40 percent less than without
+    // the roulette, with 30 percent more variance per ray; 0.3 to 1 did nearly as
+    // well. 0 turns it off, which makes an image of clear air over a floor exact.
+    KOKKOS_INLINE_FUNCTION constexpr TF q_estimate_default() { return TF(0.5); }
+
+
     // How a camera turns a pixel into a ray. Reference: Camera in raytracer_camera.h.
     enum Camera_type : int
     {
@@ -190,7 +200,8 @@ namespace Raytracer_bw
     // The sun is a disk 0.266 degrees across, as in the reference: a camera looking
     // at it sees its radiance, the direct irradiance over the disk's solid angle, so
     // the sun in an image is as bright as it is small. The image is (camera.ny,
-    // camera.nx) in W/m2/sr, and the g-point's radiance is added into it.
+    // camera.nx) in W/m2/sr, and the g-point's radiance is added into it. q_estimate
+    // is the roulette on the local estimates, see q_estimate_default.
     void trace_rays_sw(
             const Grid& grid,
             const bool top_at_1,
@@ -210,7 +221,8 @@ namespace Raytracer_bw
             const TF inc_dif,
             const Array_2d<TF>& radiance,            // (camera.ny, camera.nx)
             const Scratch& scratch,
-            const unsigned int seed = 0);
+            const unsigned int seed = 0,
+            const TF q_estimate = q_estimate_default());
 
     // The same in two steps: Raytracer::bundle_optics and bundle_optics_tod into
     // scratch.optics for every block of columns, then trace_bundled_sw.
@@ -227,7 +239,8 @@ namespace Raytracer_bw
             const TF inc_dif,
             const Array_2d<TF>& radiance,
             const Scratch& scratch,
-            const unsigned int seed = 0);
+            const unsigned int seed = 0,
+            const TF q_estimate = q_estimate_default());
 
     // True colour, after solve_gpu_xyz in rte-rrtmgp-cpp: the shortwave image weighted
     // by the CIE 1931 colour-matching functions, in the fits of Wyman et al. (2013).

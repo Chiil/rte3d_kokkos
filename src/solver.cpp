@@ -1284,7 +1284,8 @@ void Solver::solve_sw_bw(
         const Cloud_input& clouds,
         const Array_2d<TF>& radiance,
         const unsigned int seed,
-        const int n_col_block)
+        const int n_col_block,
+        const TF q_estimate)
 {
     const int ngpt = static_cast<int>(k.kmajor.extent(0));
     const int nlay = static_cast<int>(atm.play.extent(0));
@@ -1340,7 +1341,7 @@ void Solver::solve_sw_bw(
                 sfc_alb_dir_gpt(igpt),
                 Array_map_1d<const int>(sfc_type.data(), sfc_type.extent(0)),
                 mu0, azi, toa_src(igpt)*mu0, TF(0.),
-                radiance, scratch, seed);
+                radiance, scratch, seed, q_estimate);
     }
 }
 
@@ -1501,7 +1502,8 @@ void Solver::solve_sw_bw_xyz(
         const Array_3d<TF>& xyz,
         const int n_sub,
         const unsigned int seed,
-        const int n_col_block)
+        const int n_col_block,
+        const TF q_estimate)
 {
     const int ngpt = static_cast<int>(k.kmajor.extent(0));
     const int nlay = static_cast<int>(atm.play.extent(0));
@@ -1605,7 +1607,7 @@ void Solver::solve_sw_bw_xyz(
                     sfc_alb_dir_gpt(igpt),
                     Array_map_1d<const int>(sfc_type.data(), sfc_type.extent(0)),
                     mu0, azi, toa_src(igpt)*mu0*toa_factor, TF(0.),
-                    radiance, scratch, seed*unsigned(n_sub) + unsigned(isub));
+                    radiance, scratch, seed*unsigned(n_sub) + unsigned(isub), q_estimate);
 
             const TF fx = TF(iv.xyz[0]);
             const TF fy = TF(iv.xyz[1]);

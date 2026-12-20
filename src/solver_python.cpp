@@ -495,7 +495,8 @@ void Solver::init_python_bindings(py::module_& m)
            const int kn_x, const int kn_y, const int kn_z,
            const unsigned int seed,
            const std::optional<Numpy::In<int>>& sfc_type,
-           const int n_col_block) -> py::dict
+           const int n_col_block,
+           const TF q_estimate) -> py::dict
         {
             Runtime::get();
 
@@ -532,7 +533,7 @@ void Solver::init_python_bindings(py::module_& m)
                 Solver::solve_sw_bw(
                         k, gas_concs, atm, top_at_1, grid, camera, photons_per_pixel,
                         mu0, azi, toa_src_h, sfc_alb_dir_d, sfc_type_d, clouds,
-                        radiance, seed, n_col_block);
+                        radiance, seed, n_col_block, q_estimate);
             });
 
             py::dict out;
@@ -558,10 +559,12 @@ void Solver::init_python_bindings(py::module_& m)
         py::arg("seed") = 0,
         py::arg("sfc_type") = py::none(),
         py::arg("n_col_block") = 0,
+        py::arg("q_estimate") = Raytracer_bw::q_estimate_default(),
         "Shortwave gas optics, clouds and the backward ray tracer, one g-point at a "
         "time: a radiance image of the box from camera, summed over the spectrum, in "
-        "W/m2/sr. The inputs are those of solve_sw_rt. Returns a dict with "
-        "sw_radiance, (camera.ny, camera.nx), and solve_time.");
+        "W/m2/sr. The inputs are those of solve_sw_rt, and q_estimate is that of "
+        "trace_rays_bw_sw. Returns a dict with sw_radiance, (camera.ny, camera.nx), "
+        "and solve_time.");
 
 
     m.def("solve_sw_bw_xyz",
@@ -583,7 +586,8 @@ void Solver::init_python_bindings(py::module_& m)
            const unsigned int seed,
            const std::optional<Numpy::In<int>>& sfc_type,
            const int n_col_block,
-           const int n_sub) -> py::dict
+           const int n_sub,
+           const TF q_estimate) -> py::dict
         {
             Runtime::get();
 
@@ -622,7 +626,7 @@ void Solver::init_python_bindings(py::module_& m)
                 Solver::solve_sw_bw_xyz(
                         k, gas_concs, atm, top_at_1, grid, camera, photons_per_pixel,
                         mu0, azi, toa_src_h, band_lims_h, sfc_alb_dir_d, sfc_type_d,
-                        clouds, xyz, n_sub, seed, n_col_block);
+                        clouds, xyz, n_sub, seed, n_col_block, q_estimate);
             });
 
             py::dict out;
@@ -650,6 +654,7 @@ void Solver::init_python_bindings(py::module_& m)
         py::arg("sfc_type") = py::none(),
         py::arg("n_col_block") = 0,
         py::arg("n_sub") = 3,
+        py::arg("q_estimate") = Raytracer_bw::q_estimate_default(),
         "True colour from the backward ray tracer: X, Y and Z images of the box from "
         "camera, after solve_gpu_xyz in rte-rrtmgp-cpp. Only the bands that carry "
         "colour are traced, each in n_sub wavelength intervals with their own Rayleigh "

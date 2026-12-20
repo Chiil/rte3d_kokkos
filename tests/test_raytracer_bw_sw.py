@@ -67,11 +67,41 @@ def fresnel(cos_i, n=1.34):
 def test_a_lambertian_floor_under_clear_air(rte3d, mu0):
     # The floor sends albedo*inc_dir/pi up in every direction, and only the local
     # estimate at the floor contributes: the ray carries on afterwards, but out of the
-    # top it scores nothing, the estimate having counted the sun already.
+    # top it scores nothing, the estimate having counted the sun already. Without the
+    # roulette on the estimates every ray scores exactly that.
     alb = 0.3
     for cam in (nadir(rte3d), toa_camera(rte3d, [0.5, 0.3, -0.6])):
-        img = trace(rte3d, cam, uniform(1e-12), uniform(0.0), alb=alb, mu0=mu0, ppp=64)
+        img = trace(rte3d, cam, uniform(1e-12), uniform(0.0), alb=alb, mu0=mu0, ppp=64,
+                    q_estimate=0.0)
         np.testing.assert_allclose(img, alb*mu0*1000.0/np.pi, rtol=1e-6)
+
+
+def test_the_roulette_on_the_estimates_changes_the_noise_but_not_the_mean(rte3d):
+    # An estimate of the sun or the sky that could add less than q_estimate times
+    # the radiance of a white surface survives at that with the chance it had: an
+    # image keeps its mean but is no longer exact. Over the floor in clear air each
+    # ray makes one estimate, albedo*mu0*1000/pi, which survives at 0.5*1000/pi
+    # with the chance 0.6: binomial.
+    alb, mu0, ppp = 0.3, 1.0, 1024
+    exact = alb*mu0*1000.0/np.pi
+    c_r = 0.5*1000.0/np.pi
+    p = exact/c_r
+    img = trace(rte3d, nadir(rte3d), uniform(1e-12), uniform(0.0), alb=alb, mu0=mu0, ppp=ppp)
+    assert not np.allclose(img, exact, rtol=1e-6)
+    assert abs(img.mean() - exact) < 5.0*c_r*np.sqrt(p*(1.0 - p)/(img.size*ppp))
+
+    # Under a scattering cloud the image with the roulette has the mean of the one
+    # without, to five standard deviations of their difference from the pixel
+    # spread, the pixels drawing streams of their own.
+    tau_cld = uniform(0.0)
+    tau_cld[4:9, :] = 2.0
+    kwargs = dict(tau_cld=tau_cld, ssa_cld=uniform(0.999), asy_cld=uniform(0.85),
+                  alb=0.1, mu0=0.6, azi=0.7, ppp=256)
+    cam = toa_camera(rte3d, [0.4, 0.2, -0.8])
+    a = trace(rte3d, cam, uniform(0.02), uniform(0.5), q_estimate=0.0, seed=1, **kwargs)
+    b = trace(rte3d, cam, uniform(0.02), uniform(0.5), seed=2, **kwargs)
+    sigma = np.hypot(a.std(ddof=1), b.std(ddof=1))/np.sqrt(a.size)
+    assert abs(a.mean() - b.mean()) < 5.0*sigma
 
 
 def test_no_ray_is_lost_running_parallel_to_a_face(rte3d):
@@ -88,7 +118,8 @@ def test_no_ray_is_lost_running_parallel_to_a_face(rte3d):
         img = rte3d.trace_rays_bw_sw(
             uniform(1e-12), uniform(0.0), np.full(NCOL, 0.3),
             nx=NX, ny=NY, nz=NZ, dx=DX, dy=DY, z_lev=z_lev, kn_x=1, kn_y=1, kn_z=4,
-            camera=cam, mu0=1.0, inc_dir=1.0, photons_per_pixel=256, seed=seed)
+            camera=cam, mu0=1.0, inc_dir=1.0, photons_per_pixel=256, seed=seed,
+            q_estimate=0.0)
         np.testing.assert_allclose(img, 0.3/np.pi, rtol=exact_rtol(rte3d))
 
 
@@ -134,7 +165,7 @@ def test_water_adds_a_lambertian_floor_to_what_fresnel_lets_through(rte3d):
     # camera's own ray leaves.
     mu0, alb = 0.6, 0.2
     img = trace(rte3d, nadir(rte3d), uniform(1e-12), uniform(0.0), alb=alb, mu0=mu0, ppp=16,
-                sfc_type=np.full(NCOL, 2, dtype=np.int32))
+                sfc_type=np.full(NCOL, 2, dtype=np.int32), q_estimate=0.0)
     expected = (1.0 - fresnel(1.0))*alb*mu0*1000.0/np.pi
     np.testing.assert_allclose(img, expected, rtol=1e-6)
 

@@ -333,7 +333,8 @@ namespace Solver
     // The whole shortwave spectrum through the backward tracer: a radiance image of
     // the box from a camera, summed over g-points [W/m2/sr]. The inputs are those of
     // solve_sw_rt, and so is the scene each g-point is traced through. radiance is
-    // (camera.ny, camera.nx) and is overwritten. See Raytracer_bw::trace_rays_sw.
+    // (camera.ny, camera.nx) and is overwritten. See Raytracer_bw::trace_rays_sw, also
+    // for q_estimate.
     void solve_sw_bw(
             const Kdist_gas& k,
             const Gas_concs& gas_concs,
@@ -350,7 +351,8 @@ namespace Solver
             const Cloud_input& clouds,
             const Array_2d<TF>& radiance,             // (camera.ny, camera.nx)
             const unsigned int seed = 0,
-            const int n_col_block = 0);
+            const int n_col_block = 0,
+            const TF q_estimate = Raytracer_bw::q_estimate_default());
 
     // The same for the longwave, with the inputs of solve_lw_rt. Every g-point is
     // traced: an image has nothing a plane-parallel solve could stand in for, so there
@@ -402,7 +404,8 @@ namespace Solver
             const Array_3d<TF>& xyz,                         // (3, camera.ny, camera.nx)
             const int n_sub = 3,
             const unsigned int seed = 0,
-            const int n_col_block = 0);
+            const int n_col_block = 0,
+            const TF q_estimate = Raytracer_bw::q_estimate_default());
 
     void init_python_bindings(py::module_& m);
 }
