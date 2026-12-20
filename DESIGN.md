@@ -144,7 +144,10 @@ in, weighted by the share of the block's extinction that absorbs, and a ray look
 into the lumped cell sees its downward source, one looking down its upward one. In the
 shortwave the
 sun and the sky are seen by local estimates at every scattering event and reflection,
-with the transmittance to them by ratio tracking. One thread follows every ray of a
+with the transmittance to them by ratio tracking. A transmittance below 0.3 goes
+through roulette, which ends a walk into a cloud within a collision or two, as the
+reference's 0-or-1 estimate does, while keeping its fractions above that: those walks
+are most of a shortwave image's time. One thread follows every ray of a
 pixel, so an image needs no atomics; an image of fewer than 65536 pixels splits each
 pixel's rays over enough threads to reach that many, and adds their sums in a fixed
 order, so a small test camera does not leave a GPU idle. `Solver::solve_lw_bw` and `solve_sw_bw` drive them

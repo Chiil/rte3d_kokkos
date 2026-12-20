@@ -444,14 +444,21 @@ namespace Rt_bw_kernels
     // share of that rate the cell does not extinguish. That is an unbiased estimate
     // without a collision ever ending the walk, so where the reference's
     // decomposition tracking returns 0 or 1, this returns the fraction in between.
-    // A transmittance that has become small goes through roulette, so that a ray
-    // into an opaque cloud does not walk all the way through it for nothing.
+    //
+    // A transmittance below t_roulette goes through roulette: it survives at
+    // t_roulette with the chance t/t_roulette, which keeps the estimate unbiased.
+    // Most of a shortwave image's time is spent in these walks, and the threshold
+    // trades their length against their noise: 1 makes it the reference's 0 or 1,
+    // near 0 it walks on through a cloud collision after collision for a share it
+    // barely changes. On the LES field's camera 0.3 gave the least variance times
+    // time, 17 percent less than a threshold of 1e-3 that halved its odds, with 2
+    // percent more variance per ray; 0.5 did as well, 1 and 0.1 worse.
     template<bool dz_constant>
     RTE3D_DEVICE_FUNCTION
     TF transmission(const Geometry& g, Vector<TF> position, const Vector<TF>& direction,
                     const TF s_min, Rand::Rng& rng)
     {
-        constexpr TF t_roulette = TF(1.e-3);
+        constexpr TF t_roulette = TF(0.3);
 
         TF t = TF(1.);
         TF tau = TF(0.);
@@ -493,9 +500,9 @@ namespace Rt_bw_kernels
 
                 if (t < t_roulette)
                 {
-                    if (rng() < TF(0.5))
+                    if (rng()*t_roulette >= t)
                         return TF(0.);
-                    t *= TF(2.);
+                    t = t_roulette;
                 }
 
                 b.d_max -= dn;
