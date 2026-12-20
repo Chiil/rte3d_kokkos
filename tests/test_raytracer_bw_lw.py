@@ -65,12 +65,11 @@ def mean_tol(img, p, ppp, scale, nsigma=5.0):
     """Five standard deviations of the mean of an image of ppp rays per pixel.
 
     Binomial if every ray scores scale with chance p, which holds where a collision
-    absorbs all a ray has. Where the extinction is below k_null_min, 1e-3 per metre,
-    the null-collision grid still holds that much, a collision absorbs only part, and
-    Russian roulette on the rest lets one ray score several times: unbiased, but far
-    noisier, eighteen times the variance for a slab of 6.25e-4 per metre seen at a
-    cosine of 0.25. The image's own pixel spread covers both; the binomial value is a
-    floor, against an image that happens to come out smooth.
+    absorbs all a ray has. Where the null-collision grid holds more than a cell's
+    extinction, a cloud in the same block or the floor k_null_min_bw_lw, a collision
+    absorbs only part, and Russian roulette on the rest lets one ray score several
+    times: unbiased, but noisier. The image's own pixel spread covers both; the
+    binomial value is a floor, against an image that happens to come out smooth.
     """
     return max(binomial_tol(p, img.size*ppp, scale, nsigma), nsigma*pixel_sigma(img))
 

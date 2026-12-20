@@ -222,7 +222,7 @@ void Raytracer::bundle_lev_source(
 // in the walks.
 void Raytracer::create_knull_grid(
         const Grid& grid, const Array_map_2d<const Optics_cell>& optics,
-        const Array_3d<TF>& k_null)
+        const Array_3d<TF>& k_null, const TF k_floor)
 {
     const Vector<int> cells = grid.cells();
     const Vector<int> kn = grid.kn_cells();
@@ -238,7 +238,7 @@ void Raytracer::create_knull_grid(
             const int k0 = static_cast<int>((static_cast<long long>(kn_k)*cells.z)/kn.z);
             const int k1 = static_cast<int>((static_cast<long long>(kn_k + 1)*cells.z + kn.z - 1)/kn.z) - 1;
 
-            TF k_max = k_null_min();
+            TF k_max = k_floor;
             for (int k=k0; k<=k1; ++k)
                 for (int j=j0; j<=j1; ++j)
                     for (int i=i0; i<=i1; ++i)
@@ -531,7 +531,7 @@ void Raytracer::trace_bundled(
     create_knull_grid(
             grid,
             Array_map_2d<const Optics_cell>(scratch.optics.data(), grid.nz, ncol),
-            scratch.k_null);
+            scratch.k_null, k_null_min());
 
     Kokkos::deep_copy(scratch.toa_dn, Count(0));
     Kokkos::deep_copy(scratch.toa_up, Count(0));

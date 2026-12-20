@@ -400,6 +400,15 @@ weight and scores it, which is the variance reduction of Iwabuchi (2006); Russia
 roulette below a weight of a half keeps the walk finite. That is why the energy budget
 closes exactly under conservative scattering and only in the mean otherwise.
 
+A block's maximum has a floor, so that clear air does not give an endless free path:
+1e-3 per metre in the forward tracers and the shortwave backward one, 1e-6 in the
+longwave backward one, as in the reference. The longwave backward tracer scores
+emission at every collision, and a floor above the air's own extinction makes each
+collision absorb part of a ray, which the roulette then turns into a random number of
+partial scores. Under the floor of 1e-3 the longwave image of the LES field had twice
+the variance per ray, at a third more cost, of the near-analog walk the 1e-6 floor
+gives.
+
 ## Where fast math is allowed
 
 `src/CMakeLists.txt` compiles the two ray tracers, `raytracer.cpp` and

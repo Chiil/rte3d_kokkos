@@ -338,7 +338,7 @@ void Raytracer_bw::trace_bundled_lw(
 
     const auto optics = Array_map_2d<const Optics_cell>(
             scratch.optics.data(), grid.nz, grid.ncol());
-    Raytracer::create_knull_grid(grid, optics, scratch.k_null);
+    Raytracer::create_knull_grid(grid, optics, scratch.k_null, Raytracer::k_null_min_bw_lw());
 
     Rt_bw_kernels::Scene_lw scene;
     scene.g = make_geometry(grid, scratch);
@@ -414,7 +414,7 @@ void Raytracer_bw::trace_bundled_sw(
 
     const auto optics = Array_map_2d<const Optics_cell>(
             scratch.optics.data(), grid.nz, grid.ncol());
-    Raytracer::create_knull_grid(grid, optics, scratch.k_null);
+    Raytracer::create_knull_grid(grid, optics, scratch.k_null, Raytracer::k_null_min());
 
     Rt_bw_kernels::Scene_sw scene;
     scene.g = make_geometry(grid, scratch);

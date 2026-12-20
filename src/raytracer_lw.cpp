@@ -423,7 +423,7 @@ void Raytracer_lw::trace_bundled(
 
     const auto optics = Array_map_2d<const Optics_cell>(scratch.optics.data(), grid.nz, ncol);
 
-    Raytracer::create_knull_grid(grid, optics, scratch.k_null);
+    Raytracer::create_knull_grid(grid, optics, scratch.k_null, Raytracer::k_null_min());
 
     const bool lumped = nlay > grid.nz;
 

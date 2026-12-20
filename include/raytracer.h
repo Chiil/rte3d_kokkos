@@ -240,12 +240,22 @@ namespace Raytracer
 
     // Smallest extinction the null-collision grid is allowed to hold. Without it a
     // transparent block would give an infinite free path, and the reciprocal of it
-    // appears in the collision test. Reference: k_ext_null_min.
+    // appears in the collision test. Reference: k_ext_null_min, which is 1e-3 in the
+    // forward tracers and the shortwave backward one.
     //
     // A function rather than a constant, as eps() and min_k() in the solver kernels
     // are: a device lambda that passes it by reference to Kokkos::max would otherwise
     // odr-use a host-side object.
     KOKKOS_INLINE_FUNCTION constexpr TF k_null_min() { return TF(1.e-3); }
+
+    // The longwave backward tracer's floor, as the reference's: 1e-6. That tracer
+    // scores emission at every collision as the share of the majorant that absorbs,
+    // and roulettes what weight is left below one half. Under a floor of 1e-3, clear
+    // air absorbs a third to two thirds of a ray at each collision, and the roulette
+    // then makes its score a random sum of such shares: unbiased, but on the LES
+    // field twice the variance per ray of the near-analog walk the block's own
+    // maximum gives, and slower for the extra null collisions.
+    KOKKOS_INLINE_FUNCTION constexpr TF k_null_min_bw_lw() { return TF(1.e-6); }
 
     // Floor on a cell's extinction, so that the ratios the walk forms out of it stay
     // finite in a cell that happens to be empty.
@@ -370,10 +380,11 @@ namespace Raytracer
             const int ncol_blk = -1);
 
     // Largest extinction in each block of the coarse grid, which is what the
-    // null-collision transport marches on.
+    // null-collision transport marches on, and at least k_floor: k_null_min() or
+    // k_null_min_bw_lw().
     void create_knull_grid(
             const Grid& grid, const Array_map_2d<const Optics_cell>& optics,
-            const Array_3d<TF>& k_null);
+            const Array_3d<TF>& k_null, const TF k_floor);
 
 
     // Trace one g-point.
