@@ -102,22 +102,92 @@ namespace
     }
 
 
+    // The fewest work items an image is traced with, which is what a GPU needs to keep
+    // busy: a small image splits each pixel's rays over several.
+    constexpr int n_work_min = 65536;
+
+
+    // How many work items each pixel's photons_per_pixel rays are split over. It
+    // depends on the image size and the ray count alone, so an image is the same bits
+    // on every run, and on every backend that rounds alike, for a given seed.
+    int n_split(const int npix, const int photons_per_pixel)
+    {
+        const int n = (n_work_min + npix - 1)/npix;
+        return std::max(1, std::min(n, photons_per_pixel));
+    }
+
+
+    // Add each pixel's mean radiance over photons_per_pixel rays to radiance, from
+    // trace(pix, n_rays, rng), which sums n_rays rays of pixel pix.
+    //
+    // A large image takes one work item per pixel, summing in a register, so it needs
+    // neither atomics nor scratch. A small one splits each pixel's rays over n_split
+    // work items, the first photons_per_pixel % n_split taking one ray more, each into
+    // a partial sum of its own; a second pass adds a pixel's partial sums in their
+    // order, which keeps the image deterministic. Each work item draws its own random
+    // stream, (gpt_offset + pix)*n_split + isub, which for a single item per pixel is
+    // the pixel's stream as it was before the split existed.
+    template<typename Trace>
+    void trace_image(
+            const std::string& name, const Camera& camera, const int photons_per_pixel,
+            const Array_2d<TF>& radiance, const unsigned int gpt_offset,
+            const unsigned int seed_xor, const Trace& trace)
+    {
+        const int nx = camera.nx;
+        const int npix = camera.npix();
+        const int nsplit = n_split(npix, photons_per_pixel);
+
+        if (nsplit == 1)
+        {
+            Kokkos::parallel_for(name,
+                Kokkos::RangePolicy<Default_exec>(0, npix),
+                KOKKOS_LAMBDA(const int pix)
+                {
+                    Rand::Rng rng((gpt_offset + static_cast<unsigned int>(pix)) ^ seed_xor);
+                    radiance(pix / nx, pix % nx) += trace(pix, photons_per_pixel, rng)/photons_per_pixel;
+                });
+            return;
+        }
+
+        const Array_2d<TF> partial(
+                Kokkos::view_alloc(name + "_partial", Kokkos::WithoutInitializing), npix, nsplit);
+        const int n_base = photons_per_pixel/nsplit;
+        const int n_extra = photons_per_pixel%nsplit;
+
+        Kokkos::parallel_for(name,
+            Kokkos::RangePolicy<Default_exec>(0, npix*nsplit),
+            KOKKOS_LAMBDA(const int i)
+            {
+                const int pix = i/nsplit;
+                const int isub = i%nsplit;
+                const unsigned int stream = (gpt_offset + static_cast<unsigned int>(pix))
+                        *static_cast<unsigned int>(nsplit) + static_cast<unsigned int>(isub);
+                Rand::Rng rng(stream ^ seed_xor);
+                partial(pix, isub) = trace(pix, n_base + (isub < n_extra ? 1 : 0), rng);
+            });
+
+        Kokkos::parallel_for(name + "_sum",
+            Kokkos::RangePolicy<Default_exec>(0, npix),
+            KOKKOS_LAMBDA(const int pix)
+            {
+                TF sum = TF(0.);
+                for (int isub=0; isub<nsplit; ++isub)
+                    sum += partial(pix, isub);
+                radiance(pix / nx, pix % nx) += sum/photons_per_pixel;
+            });
+    }
+
+
     template<bool dz_constant>
     void launch_lw(
             const Rt_bw_kernels::Scene_lw& scene, const Camera& camera,
             const int photons_per_pixel, const Array_2d<TF>& radiance,
             const unsigned int gpt_offset, const unsigned int seed_xor)
     {
-        const int nx = camera.nx;
-
-        Kokkos::parallel_for("rt_bw_lw_trace",
-            Kokkos::RangePolicy<Default_exec>(0, camera.npix()),
-            KOKKOS_LAMBDA(const int pix)
+        trace_image("rt_bw_lw_trace", camera, photons_per_pixel, radiance, gpt_offset, seed_xor,
+            KOKKOS_LAMBDA(const int pix, const int n_rays, Rand::Rng& rng)
             {
-                Rand::Rng rng((gpt_offset + static_cast<unsigned int>(pix)) ^ seed_xor);
-
-                radiance(pix / nx, pix % nx) += Rt_bw_kernels::trace_pixel_lw<dz_constant>(
-                        scene, camera, pix, photons_per_pixel, rng);
+                return Rt_bw_kernels::trace_pixel_lw<dz_constant>(scene, camera, pix, n_rays, rng);
             });
     }
 
@@ -128,16 +198,10 @@ namespace
             const int photons_per_pixel, const Array_2d<TF>& radiance,
             const unsigned int gpt_offset, const unsigned int seed_xor)
     {
-        const int nx = camera.nx;
-
-        Kokkos::parallel_for("rt_bw_sw_trace",
-            Kokkos::RangePolicy<Default_exec>(0, camera.npix()),
-            KOKKOS_LAMBDA(const int pix)
+        trace_image("rt_bw_sw_trace", camera, photons_per_pixel, radiance, gpt_offset, seed_xor,
+            KOKKOS_LAMBDA(const int pix, const int n_rays, Rand::Rng& rng)
             {
-                Rand::Rng rng((gpt_offset + static_cast<unsigned int>(pix)) ^ seed_xor);
-
-                radiance(pix / nx, pix % nx) += Rt_bw_kernels::trace_pixel_sw<dz_constant>(
-                        scene, camera, pix, photons_per_pixel, rng);
+                return Rt_bw_kernels::trace_pixel_sw<dz_constant>(scene, camera, pix, n_rays, rng);
             });
     }
 

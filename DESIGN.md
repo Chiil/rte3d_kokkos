@@ -145,7 +145,9 @@ into the lumped cell sees its downward source, one looking down its upward one. 
 shortwave the
 sun and the sky are seen by local estimates at every scattering event and reflection,
 with the transmittance to them by ratio tracking. One thread follows every ray of a
-pixel, so an image needs no atomics. `Solver::solve_lw_bw` and `solve_sw_bw` drive them
+pixel, so an image needs no atomics; an image of fewer than 65536 pixels splits each
+pixel's rays over enough threads to reach that many, and adds their sums in a fixed
+order, so a small test camera does not leave a GPU idle. `Solver::solve_lw_bw` and `solve_sw_bw` drive them
 over the spectrum, and `run_case.py` writes `lw_radiance` and `sw_radiance` with
 `camera = true`. The longwave image in a clear sky agrees with the plane-parallel
 radiance at the same angle to 0.1 percent when the air is isothermal. On a real sounding

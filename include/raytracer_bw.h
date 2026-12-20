@@ -23,7 +23,9 @@
 // camera above the box sees the top of the box as the top of the atmosphere.
 //
 // One thread follows all rays of one pixel and sums them in a register, so the image
-// needs no atomics and is the same bits on every run for a given seed.
+// needs no atomics and is the same bits on every run for a given seed. An image of
+// fewer than 65536 pixels splits each pixel's rays over several threads instead, so
+// that a GPU has enough of them, and adds their sums in a fixed order.
 namespace Raytracer_bw
 {
     using Raytracer::Grid;

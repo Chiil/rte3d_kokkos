@@ -414,16 +414,17 @@ namespace Rt_bw_kernels
     }
 
 
-    // The mean radiance of photons_per_pixel rays from one pixel.
+    // The summed radiance of n_rays rays from one pixel; the caller divides by all
+    // the pixel's rays, which may be split over several calls.
     template<bool dz_constant>
     RTE3D_DEVICE_FUNCTION
     TF trace_pixel_lw(const Scene_lw& s, const Camera& cam, const int pix,
-                      const int photons_per_pixel, Rand::Rng& rng)
+                      const int n_rays, Rand::Rng& rng)
     {
         const TF s_min = s.g.s_min();
 
         TF sum = TF(0.);
-        for (int n=0; n<photons_per_pixel; ++n)
+        for (int n=0; n<n_rays; ++n)
         {
             Vector<TF> position, direction;
 
@@ -433,7 +434,7 @@ namespace Rt_bw_kernels
                 sum += s.inc_dif*TF(1./M_PI);
         }
 
-        return sum/photons_per_pixel;
+        return sum;
     }
 
 
@@ -677,16 +678,17 @@ namespace Rt_bw_kernels
     }
 
 
-    // The mean radiance of photons_per_pixel rays from one pixel.
+    // The summed radiance of n_rays rays from one pixel; the caller divides by all
+    // the pixel's rays, which may be split over several calls.
     template<bool dz_constant>
     RTE3D_DEVICE_FUNCTION
     TF trace_pixel_sw(const Scene_sw& s, const Camera& cam, const int pix,
-                      const int photons_per_pixel, Rand::Rng& rng)
+                      const int n_rays, Rand::Rng& rng)
     {
         const TF s_min = s.g.s_min();
 
         TF sum = TF(0.);
-        for (int n=0; n<photons_per_pixel; ++n)
+        for (int n=0; n<n_rays; ++n)
         {
             Vector<TF> position, direction;
 
@@ -697,6 +699,6 @@ namespace Rt_bw_kernels
                         + (in_sun_disk(direction, s.to_sun) ? s.sun_radiance : TF(0.));
         }
 
-        return sum/photons_per_pixel;
+        return sum;
     }
 }
