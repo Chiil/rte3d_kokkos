@@ -1,3 +1,4 @@
+#include <cmath>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
@@ -887,6 +888,47 @@ namespace
     // stored bottom-up, the first nlump stored top-down. The solve writes the first
     // nlump+1 rows of the state's g-point flux arrays, and dn and up are rows of them:
     // the bottom of the lumped air and its top. Both are empty when nothing is lumped.
+    // Gauss-Legendre quadrature of the flux over mu in (0, 1): n secants 1/mu and the
+    // weights mu*w normalized to sum to one, as the no-scattering solver takes them.
+    void gauss_angles(const int n, std::vector<TF>& secants, std::vector<TF>& weights)
+    {
+        secants.resize(n);
+        weights.resize(n);
+
+        double wsum = 0.;
+        for (int i=0; i<n; ++i)
+        {
+            // Newton on the Legendre polynomial P_n, from the Chebyshev estimate.
+            double x = std::cos(M_PI*(i + 0.75)/(n + 0.5));
+            double dp = 0.;
+            for (int it=0; it<100; ++it)
+            {
+                double p0 = 1., p1 = x;
+                for (int j=2; j<=n; ++j)
+                {
+                    const double p2 = ((2*j - 1)*x*p1 - (j - 1)*p0)/j;
+                    p0 = p1;
+                    p1 = p2;
+                }
+                if (n == 1)
+                    p0 = 1.;
+                dp = n*(x*p1 - p0)/(x*x - 1.);
+                const double dx = p1/dp;
+                x -= dx;
+                if (std::abs(dx) < 1.e-15)
+                    break;
+            }
+            const double w = 2./((1. - x*x)*dp*dp);
+            const double mu = 0.5*(x + 1.);
+            secants[i] = TF(1./mu);
+            weights[i] = TF(mu*w);
+            wsum += mu*w;
+        }
+        for (int i=0; i<n; ++i)
+            weights[i] = TF(weights[i]/wsum);
+    }
+
+
     struct Lumped_air
     {
         bool lumped = false;
@@ -896,8 +938,16 @@ namespace
         Array_map_2d<TF> flux_up, flux_dn;        // (nlump+1, nblk)
         Array_map_1d<const TF> dn, up;            // (nblk), may be empty
 
+        // The lumped air's own angles, when n_angles > 0: the tracer integrates the
+        // radiation it sends into the box over every direction, so a single-angle
+        // solve of it misses what the traced g-points of a resolved box would see.
+        // Empty: the caller's secants and weights.
+        Array_2d<TF> own_secants;                 // (n_angles, nblk)
+        Array_1d<TF> own_weights;                 // (n_angles)
+        Rte_lw::Noscat_scratch own_scratch;
+
         Lumped_air(const Solver::Solve_state& state, const int nlay, const int nz,
-                   const int nblk, const bool top_at_1) :
+                   const int nblk, const bool top_at_1, const int n_angles = 0) :
             lumped(nlay > nz), top_at_1(top_at_1), nlump(nlay - nz + 1), nblk(nblk),
             off(top_at_1 ? 0 : nz - 1)
         {
@@ -907,6 +957,26 @@ namespace
             floor_source = Array_1d<TF>("lump_sfc_source", nblk);
             floor_emis = Array_1d<TF>("lump_sfc_emis", nblk);
             Kokkos::deep_copy(floor_emis, TF(1.));
+
+            if (n_angles > 0)
+            {
+                std::vector<TF> sec, wts;
+                gauss_angles(n_angles, sec, wts);
+
+                own_secants = Array_2d<TF>("lump_secants", n_angles, nblk);
+                own_weights = Array_1d<TF>("lump_weights", n_angles);
+                auto sec_h = Kokkos::create_mirror_view(own_secants);
+                auto wts_h = Kokkos::create_mirror_view(own_weights);
+                for (int imu=0; imu<n_angles; ++imu)
+                {
+                    wts_h(imu) = wts[imu];
+                    for (int icol=0; icol<nblk; ++icol)
+                        sec_h(imu, icol) = sec[imu];
+                }
+                Kokkos::deep_copy(own_secants, sec_h);
+                Kokkos::deep_copy(own_weights, wts_h);
+                own_scratch = Rte_lw::Noscat_scratch::make(nblk, own_weights);
+            }
 
             flux_up = Array_map_2d<TF>(state.flux_up.data(), nlump + 1, nblk);
             flux_dn = Array_map_2d<TF>(state.flux_dn.data(), nlump + 1, nblk);
@@ -953,6 +1023,12 @@ namespace
                         emis, Array_map_1d<const TF>(),
                         Flux_sink{flux_up}, Flux_sink{flux_dn},
                         state.lw_2stream);
+            else if (own_weights.size() > 0)
+                Rte_lw::solver_noscat(
+                        top_at_1, own_secants, own_weights, rows(state.tau, nlump), sources,
+                        emis, Array_map_1d<const TF>(),
+                        Flux_sink{flux_up}, Flux_sink{flux_dn},
+                        Array_2d<TF>(), own_scratch);
             else
                 Rte_lw::solver_noscat(
                         top_at_1, secants, weights, rows(state.tau, nlump), sources,
@@ -1068,7 +1144,8 @@ int Solver::solve_lw_rt(
         const bool scattering,
         const Raytracer_lw::Fluxes_lw& fluxes,
         const unsigned int seed,
-        const int n_col_block)
+        const int n_col_block,
+        const int n_lump_angles)
 {
     const int ngpt = static_cast<int>(k.kmajor.extent(0));
     const int nlay = static_cast<int>(atm.play.extent(0));
@@ -1174,7 +1251,7 @@ int Solver::solve_lw_rt(
     // the air emits does not depend on what passes through it; with scattering clouds
     // above the box it leaves out what they would send back of the box's own
     // radiation, which the tracer's lumped cell then scatters itself.
-    const Lumped_air lump(state, nlay, nz, nblk, top_at_1);
+    const Lumped_air lump(state, nlay, nz, nblk, top_at_1, n_lump_angles);
 
     fluxes.zero();
 
@@ -1362,7 +1439,8 @@ void Solver::solve_lw_bw(
         const Array_2d<TF>& radiance,
         const unsigned int seed,
         const int n_col_block,
-        const std::vector<int>& bands)
+        const std::vector<int>& bands,
+        const int n_lump_angles)
 {
     const int ngpt = static_cast<int>(k.kmajor.extent(0));
     const int nlay = static_cast<int>(atm.play.extent(0));
@@ -1398,7 +1476,7 @@ void Solver::solve_lw_bw(
     // The tracer reads the surface of the whole box.
     Gpt_bc sfc_emis_box(sfc_emis, ngpt, ncol, "sfc_emis");
 
-    const Lumped_air lump(state, nlay, grid.nz, nblk, top_at_1);
+    const Lumped_air lump(state, nlay, grid.nz, nblk, top_at_1, n_lump_angles);
 
     if (blocks.single())
         fill_state(k, atm, 0, state);

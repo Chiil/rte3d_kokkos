@@ -175,13 +175,14 @@ def test_solve_sw_rt(rte3d, case):
         assert_same(ref, solve(n))
 
 
-@pytest.mark.parametrize('scattering, min_mfp_grid_ratio, lumped', [
-    (False, 0.0, True),
-    (False, 1.0, True),
-    (True, 1.0, True),
-    (False, 1.0, False),
+@pytest.mark.parametrize('scattering, min_mfp_grid_ratio, lumped, n_lump_angles', [
+    (False, 0.0, True, 0),
+    (False, 1.0, True, 0),
+    (False, 1.0, True, 4),
+    (True, 1.0, True, 0),
+    (False, 1.0, False, 0),
 ])
-def test_solve_lw_rt(rte3d, case, scattering, min_mfp_grid_ratio, lumped):
+def test_solve_lw_rt(rte3d, case, scattering, min_mfp_grid_ratio, lumped, n_lump_angles):
     atm, bands = case
     b = bands['lw']
     ncol = atm['ncol']
@@ -194,6 +195,7 @@ def test_solve_lw_rt(rte3d, case, scattering, min_mfp_grid_ratio, lumped):
             secants=np.full((1, ncol), 1.66), weights=np.array([1.0]),
             min_mfp_grid_ratio=min_mfp_grid_ratio, scattering=scattering,
             photons_per_pixel=16, seed=5, n_col_block=n_col_block,
+            n_lump_angles=n_lump_angles,
             **(lumped_grid(atm) if lumped else atm['grid']), **clouds(b, atm))
 
     ref = solve(0)
@@ -222,12 +224,13 @@ def test_solve_sw_bw(rte3d, case):
         assert_same(ref, solve(n))
 
 
-@pytest.mark.parametrize('scattering, lumped', [
-    (False, True),
-    (True, True),
-    (False, False),
+@pytest.mark.parametrize('scattering, lumped, n_lump_angles', [
+    (False, True, 0),
+    (False, True, 4),
+    (True, True, 0),
+    (False, False, 0),
 ])
-def test_solve_lw_bw(rte3d, case, scattering, lumped):
+def test_solve_lw_bw(rte3d, case, scattering, lumped, n_lump_angles):
     atm, bands = case
     b = bands['lw']
     ncol = atm['ncol']
@@ -241,6 +244,7 @@ def test_solve_lw_bw(rte3d, case, scattering, lumped):
             secants=np.full((1, ncol), 1.66), weights=np.array([1.0]),
             scattering=scattering, camera=camera,
             photons_per_pixel=8, seed=5, n_col_block=n_col_block,
+            n_lump_angles=n_lump_angles,
             **(lumped_grid(atm) if lumped else atm['grid']), **clouds(b, atm))
 
     ref = solve(0)

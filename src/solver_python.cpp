@@ -282,7 +282,8 @@ void Solver::init_python_bindings(py::module_& m)
            const bool scattering,
            const int kn_x, const int kn_y, const int kn_z,
            const unsigned int seed,
-           const int n_col_block) -> py::dict
+           const int n_col_block,
+           const int n_lump_angles) -> py::dict
         {
             Runtime::get();
 
@@ -324,7 +325,7 @@ void Solver::init_python_bindings(py::module_& m)
                         photons_per_pixel, independent_column,
                         sfc_emis_d, secants_d, weights_d,
                         min_mfp_grid_ratio, clouds, scattering,
-                        fluxes, seed, n_col_block);
+                        fluxes, seed, n_col_block, n_lump_angles);
             });
 
             py::dict out;
@@ -360,6 +361,8 @@ void Solver::init_python_bindings(py::module_& m)
         py::arg("kn_x") = 0, py::arg("kn_y") = 0, py::arg("kn_z") = 0,
         py::arg("seed") = 0,
         py::arg("n_col_block") = 0,
+        py::arg("n_lump_angles") = 0,
+        "n_lump_angles > 0 solves the air lumped into the top cell with that many Gauss angles instead of secants and weights. "
         "seed picks the photon paths; pass a new one for every call on the same scene, or the Monte Carlo noise repeats. "
         "Longwave gas optics, Planck sources, clouds and the Monte Carlo ray tracer, "
         "one g-point at a time. The columns are the tracer's horizontal grid, "
@@ -682,7 +685,8 @@ void Solver::init_python_bindings(py::module_& m)
            const int kn_x, const int kn_y, const int kn_z,
            const unsigned int seed,
            const int n_col_block,
-           const std::vector<int>& bands) -> py::dict
+           const std::vector<int>& bands,
+           const int n_lump_angles) -> py::dict
         {
             Runtime::get();
 
@@ -721,7 +725,7 @@ void Solver::init_python_bindings(py::module_& m)
                 Solver::solve_lw_bw(
                         k, gas_concs, atm, top_at_1, grid, camera, photons_per_pixel,
                         sfc_emis_d, secants_d, weights_d, clouds, scattering,
-                        radiance, seed, n_col_block, bands);
+                        radiance, seed, n_col_block, bands, n_lump_angles);
             });
 
             py::dict out;
@@ -748,6 +752,7 @@ void Solver::init_python_bindings(py::module_& m)
         py::arg("seed") = 0,
         py::arg("n_col_block") = 0,
         py::arg("bands") = std::vector<int>(),
+        py::arg("n_lump_angles") = 0,
         "Longwave gas optics, Planck sources, clouds and the backward ray tracer, one "
         "g-point at a time: a radiance image of the box from camera, summed over the "
         "spectrum, in W/m2/sr. The inputs are those of solve_lw_rt, without "

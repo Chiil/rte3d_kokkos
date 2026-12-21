@@ -1,0 +1,8 @@
+Ray tracer LW, 1 angle(s) plane-parallel, lumped air 4 Gauss angles: 4x4 columns, 4096 photons per pixel, 8 seeds. lumped - full, with 2 sigma of that difference over the seeds. abs<TOD is W/m2 absorbed below the TOD, hr_top the heating rate (K/day) of the top resolved layer.
+                              sfc_dn            sfc_up            toa_up           abs<TOD            hr_top
+  clear full                 409.216           459.231           268.504           -79.496            -1.800
+  clear lumped       +0.013 +- 0.095   +0.000 +- 0.000   -0.007 +- 0.200   +0.060 +- 0.149   +0.004 +- 0.020
+  lwp50 full                 445.946           459.231           258.713          -103.944            -1.973
+  lwp50 lumped       +0.006 +- 0.042   +0.000 +- 0.000   +0.216 +- 0.272   -0.171 +- 0.248   -0.027 +- 0.023
+  lwp200 full                447.743           459.231           257.595          -104.346            -2.021
+  lwp200 lumped      +0.000 +- 0.030   +0.000 +- 0.000   +0.113 +- 0.636   +0.074 +- 0.486   +0.008 +- 0.045

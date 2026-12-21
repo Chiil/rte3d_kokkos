@@ -390,7 +390,7 @@ def print_table(title, res, keys):
 
 
 # ---------------------------------------------------------------------------- ray tracer
-def run_rt(kdists, cos, atm1, kt, mu0, tsi, ppp, nseed, nside, dx, nmus):
+def run_rt(kdists, cos, atm1, kt, mu0, tsi, ppp, nseed, nside, dx, nmus, nlump_angles):
     """Full box against lumped box on a uniform nside x nside domain, per cloud case."""
     ncol = nside*nside
     atm = read_column(atm1['path'], ncol)
@@ -440,6 +440,7 @@ def run_rt(kdists, cos, atm1, kt, mu0, tsi, ppp, nseed, nside, dx, nmus):
                     secants=secants, weights=weights,
                     min_mfp_grid_ratio=1.0, nx=nside, ny=nside, nz=nz, dx=dx, dy=dx,
                     z_lev=zl, photons_per_pixel=ppp, seed=1000*s + nz + 7,
+                    n_lump_angles=nlump_angles,
                     cloud_optics=colw if lwp > 0 else None, **ckw)
                 absb = r['rt_lw_flux_abs'][:kt]*dz
                 lw.append([r['rt_lw_flux_sfc_dn'].mean(), r['rt_lw_flux_sfc_up'].mean(),
@@ -450,7 +451,9 @@ def run_rt(kdists, cos, atm1, kt, mu0, tsi, ppp, nseed, nside, dx, nmus):
     sw_keys = ('sfc_dir', 'sfc_dif', 'sfc_up', 'toa_up', 'abs<TOD', 'hr_top')
     lw_keys = ('sfc_dn', 'sfc_up', 'toa_up', 'abs<TOD', 'hr_top')
     for band, keys, i in (('SW', sw_keys, 0), ('LW', lw_keys, 1)):
-        extra = f', mu0 = {mu0}' if band == 'SW' else f', {nmus} angle(s) plane-parallel'
+        extra = (f', mu0 = {mu0}' if band == 'SW' else
+                 f', {nmus} angle(s) plane-parallel, lumped air '
+                 + (f'{nlump_angles} Gauss angles' if nlump_angles else 'the same'))
         print(f'\nRay tracer {band}{extra}: '
               f'{nside}x{nside} columns, {ppp} photons per pixel, {nseed} seeds. '
               'lumped - full, with 2 sigma of that difference over the seeds. '
@@ -520,6 +523,9 @@ def main():
                    help='angles of the ray tracer\'s longwave plane-parallel solves, which '
                         'include the lumped air: 1 is the diffusivity angle, as microhh '
                         'uses, more are Gauss points (default: %(default)s)')
+    p.add_argument('--rt-lump-angles', type=int, default=0,
+                   help='Gauss angles of the lumped air alone (n_lump_angles); 0 uses '
+                        'those of --rt-nmus (default: %(default)s)')
     p.add_argument('--plot', action='store_true',
                    help='write tod_lumping_heating.png: heating-rate errors below the TOD')
     args = p.parse_args()
@@ -581,7 +587,8 @@ def main():
 
     if not args.no_rt:
         run_rt((ksw, klw), (cosw, colw), atm, kt, args.rt_mu0, args.tsi,
-               args.rt_photons, args.rt_seeds, args.rt_nside, 500.0, args.rt_nmus)
+               args.rt_photons, args.rt_seeds, args.rt_nside, 500.0, args.rt_nmus,
+               args.rt_lump_angles)
 
     return 0
 

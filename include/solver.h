@@ -307,6 +307,12 @@ namespace Solver
     // The fallback solve follows the caller's own scattering switch, so it is the same
     // solver a plane-parallel run of the case would have used.
     //
+    // n_lump_angles > 0 solves the air lumped into the top cell with that many Gauss
+    // angles instead of secants and weights. The tracer integrates what that air sends
+    // into the box over every direction, so a single-angle solve of it biases the box:
+    // 4 angles remove the ~1 W/m2 that a diffusivity angle leaves in the absorption
+    // below a 3 km top (cases/tod_lumping), while the fallback keeps its own secants.
+    //
     // With n_col_block both ray tracers build each g-point's scene a block of columns
     // at a time: the tracer needs the whole box at once, but only its bundled optics,
     // emission and counts, not the gas optics and clouds they are made from. Those
@@ -328,7 +334,8 @@ namespace Solver
             const bool scattering,
             const Raytracer_lw::Fluxes_lw& fluxes,
             const unsigned int seed = 0,          // photon paths, see Raytracer::trace_rays
-            const int n_col_block = 0);           // as for solve_lw
+            const int n_col_block = 0,            // as for solve_lw
+            const int n_lump_angles = 0);         // see below
 
     // The whole shortwave spectrum through the backward tracer: a radiance image of
     // the box from a camera, summed over g-points [W/m2/sr]. The inputs are those of
@@ -377,7 +384,8 @@ namespace Solver
             const Array_2d<TF>& radiance,         // (camera.ny, camera.nx)
             const unsigned int seed = 0,
             const int n_col_block = 0,
-            const std::vector<int>& bands = {});
+            const std::vector<int>& bands = {},
+            const int n_lump_angles = 0);         // as for solve_lw_rt
 
     // True colour from the backward tracer, after solve_gpu_xyz in rte-rrtmgp-cpp:
     // X, Y and Z images of the box, (3, camera.ny, camera.nx), overwritten. Only the
